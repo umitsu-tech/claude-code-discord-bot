@@ -105,15 +105,19 @@ def register_channel_tools(mcp: Any, client: DiscordClient) -> None:
         channel_id: str,
         name: str | None = None,
         topic: str | None = None,
+        category_id: str | None = None,
     ) -> str:
-        """チャンネルの名前やトピックを変更する
+        """チャンネルの名前・トピック・カテゴリを変更する
 
         Args:
             channel_id: 編集するチャンネルの ID
             name: 新しい名前（任意）
             topic: 新しいトピック（任意）
+            category_id: 移す先のカテゴリの ID（任意）。カテゴリの ID は list_channels で引ける
+                （type が「カテゴリ」の項目の id）。空文字 "" を渡すとカテゴリから外す。
+                省略したときはカテゴリを変えない。権限の上書きは移したあともそのまま残る
         """
-        ch = await client.edit_channel(channel_id, name, topic)
+        ch = await client.edit_channel(channel_id, name, topic, category_id)
         return json.dumps(_format_channel(ch), ensure_ascii=False, indent=2)
 
     @mcp.tool()
