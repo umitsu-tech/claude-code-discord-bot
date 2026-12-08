@@ -1,5 +1,7 @@
 # 仕組み
 
+この文書の図は、受け口（router）を使う形で描いています。紫の箱が router の仕事で、環境変数 `DISCORD_ROUTER_SOCK` なしで起動したとき（各セッションが自分で Discord につなぐ形）は、そのセッションの channel サーバーが同じ仕事をします。違いは各図の注記と、下の「受け口（router）」にあります。
+
 ## /clear の流れ
 
 ![/clear の流れ](diagrams/clear-flow.png)
@@ -188,7 +190,8 @@ Claude Code のバージョンを上げるには、常駐セッションを新�
 
 音声入力（聞き取りのみ、読み上げは未対応）の全体像。
 
-![全体構成](diagrams/architecture.png)
+![全体構成（受け口 router を使う形）](diagrams/architecture.png)
+![全体構成（各セッションが直接つなぐ形）](diagrams/architecture-direct.png)
 ![音声機能の構成](diagrams/voice-architecture.png)
 ![音声のシーケンス](diagrams/voice-sequence.png)
 

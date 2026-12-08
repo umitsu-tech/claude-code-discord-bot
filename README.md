@@ -8,6 +8,8 @@ Claude Code の channel 機能（`claude --channels ...`）で Discord のメッ
 
 ![全体構成](docs/diagrams/architecture.png)
 
+図は受け口（router）を使う形です。環境変数 `DISCORD_ROUTER_SOCK` なしで起動して、各セッションが自分で Discord につなぐ形は [architecture-direct.png](docs/diagrams/architecture-direct.png) にあります。違いは [docs/how-it-works.md](docs/how-it-works.md) の「受け口（router）」で説明しています。
+
 ## 機能
 
 | 機能 | Discord での操作 |
