@@ -8,14 +8,17 @@
  *   表に無いもの、表の client がつながっていないものは既定の client（常駐）へ渡す
  * - 既定の client がつながっていないあいだに届いたものは、上限つきで預かり、つながったら順に渡す
  * - ツールの呼び出しは、作る側が渡す callTool（gateway.ts の中身）で実行して結果を返す
- * - 許可の確認は、確認を出した client を request_id で覚え、答えはその client にだけ返す
+ * - 許可の確認は、確認を出した client（名前と channel サーバーの PID）を request_id で覚え、答えはその client にだけ返す
  * - /model・/effort・/restart は、行き先の client に回して結果を待つ（Discord の 3 秒の応答期限に収める）
+ * - ソケットのファイルは、自分だけの名前で待ち受けてからハードリンクで本来の名前に付ける（取れるのは 1 つだけ）。
+ *   そのあとも、本来の名前が自分のソケットを指しているかを見張り、消されたり別の router に取られたりしたら onLost を呼ぶ
  *
  * threads.json の形（段階 2 では空か、無くてよい）:
  *   { "threads": { "<スレッドのチャンネル ID>": { "client": "<client の名前>" } } }
  */
+import { randomUUID } from 'node:crypto'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
-import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from 'fs'
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from 'fs'
 import { dirname } from 'path'
 import type { ChannelParams, PermissionBehavior, PermissionRequestParams, ToolArgs, ToolResult } from './mcp'
 import type { ControlResult, SessionControlRequest } from './session-control'
@@ -35,10 +38,8 @@ const HELLO_TIMEOUT_MS = 10_000
 const SESSION_CONTROL_TIMEOUT_MS = 2_500
 /** 覚えておく許可の確認の数。答えがターミナルで出たものは消えないので、古いものから捨てる */
 const MAX_PERMISSION_OWNERS = 500
-/** 起動のロックをほかの router が持っているときに待つ時間 */
-const START_LOCK_WAIT_MS = 5_000
-/** これより古いロックは、持ち主が起動の途中で落ちた残りとみなす（起動の手順は数ミリ秒で終わる） */
-const START_LOCK_STALE_MS = 30_000
+/** ソケットの名前がまだ自分のものかを確かめる間隔 */
+const OWNERSHIP_CHECK_MS = 2_000
 
 export type ThreadTable = Record<string, { client: string }>
 
@@ -78,13 +79,27 @@ export type HubOptions = {
   callTool(name: string, args: ToolArgs): Promise<ToolResult>
   /** client から許可の確認が届いたとき（gateway.ts の sendPermissionRequest） */
   onPermissionRequest(params: PermissionRequestParams, owner: string): void
+  /**
+   * ソケットの名前が自分のソケットを指さなくなったとき（消された、別の router に取られた）。
+   * client がつなげなくなるので、呼び出し側は止める（systemd が起こし直し、別の router が動いていればそこで止まる）
+   */
+  onLost?(): void
   maxBuffer?: number
   helloTimeoutMs?: number
   sessionControlTimeoutMs?: number
+  ownershipCheckMs?: number
   log?(msg: string): void
 }
 
-type Conn = { sock: Socket; name: string | null; claudePid: number | null; helloTimer: ReturnType<typeof setTimeout> | null }
+type Conn = {
+  sock: Socket
+  name: string | null
+  /** client の channel サーバーの PID。同じ名前でも、別のセッションに入れ替わったかをこれで見分ける */
+  pid: number | null
+  claudePid: number | null
+  helloTimer: ReturnType<typeof setTimeout> | null
+}
+type PermissionOwner = { name: string; pid: number | null }
 type PendingControl = { resolve: (r: ControlResult) => void; timer: ReturnType<typeof setTimeout>; conn: Conn }
 
 /** 別の router がすでに同じソケットで動いている */
@@ -96,10 +111,13 @@ export class RouterHub {
   /** 名乗る前のものも含めた、いまの接続すべて（止めるときに閉じる） */
   private readonly conns = new Set<Conn>()
   private buffer: ChannelParams[] = []
-  private readonly permissionOwners = new Map<string, string>()
+  private readonly permissionOwners = new Map<string, PermissionOwner>()
   private readonly controls = new Map<string, PendingControl>()
   private seq = 0
   private lastTableError = ''
+  /** 待ち受けているソケットのファイル（inode）。本来の名前がこれを指しているあいだだけ自分のもの */
+  private sockId: { dev: number; ino: number } | null = null
+  private ownershipTimer: ReturnType<typeof setInterval> | null = null
   private readonly log: (msg: string) => void
 
   constructor(private readonly opts: HubOptions) {
@@ -111,33 +129,72 @@ export class RouterHub {
     const path = this.opts.sockPath
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const server = createServer(sock => this.onConnection(sock))
-    // 「残ったソケットか確かめて消す → 待ち受ける」を、同時に起動したほかの router と重ならないようにする。
-    // 重なると、相手が待ち受けたばかりのソケットを消してしまい、router が 2 つ Discord にログインしうる
-    await withStartLock(`${path}.lock`, async () => {
-      await clearStaleSocket(path)
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(path, () => {
-          server.off('error', reject)
-          resolve()
-        })
+    // まず自分だけの名前で待ち受け、そのソケットを本来の名前にハードリンクで付ける。link は名前がすでにあると
+    // 失敗するので、同時に起動した router のうち名前を取れるのは 1 つだけ。待ち受けてから名前を取るので、
+    // 「確かめてから待ち受ける」あいだに相手のソケットを消してしまうことがない
+    const tmp = `${path}.${process.pid}-${randomUUID().slice(0, 8)}`
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(tmp, () => {
+        server.off('error', reject)
+        resolve()
       })
-      // ソケットにつなげる人は Discord に書き込める。持ち主だけにする
-      chmodSync(path, 0o600)
     })
+    try {
+      // ソケットにつなげる人は Discord に書き込める。持ち主だけにする
+      chmodSync(tmp, 0o600)
+      const st = lstatSync(tmp)
+      this.sockId = { dev: st.dev, ino: st.ino }
+      await claimSocketPath(tmp, path)
+    } catch (e) {
+      this.sockId = null
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      throw e
+    } finally {
+      try {
+        unlinkSync(tmp)
+      } catch {}
+    }
     server.on('error', e => this.log(`ソケットのエラー: ${e}`))
     this.server = server
+    this.ownershipTimer = setInterval(() => this.checkOwnership(), this.opts.ownershipCheckMs ?? OWNERSHIP_CHECK_MS)
+    this.ownershipTimer.unref?.()
     this.log(`${path} で待ち受けを始めた`)
   }
 
   async stop(): Promise<void> {
+    if (this.ownershipTimer) clearInterval(this.ownershipTimer)
+    this.ownershipTimer = null
     for (const conn of this.conns) conn.sock.end()
     const server = this.server
     this.server = null
     if (server) await new Promise<void>(resolve => server.close(() => resolve()))
+    // 別の router に取られた名前は消さない
+    if (this.ownsSocketPath()) {
+      try {
+        unlinkSync(this.opts.sockPath)
+      } catch {}
+    }
+    this.sockId = null
+  }
+
+  /** 本来の名前が、いま待ち受けているソケットを指しているか */
+  ownsSocketPath(): boolean {
+    if (!this.sockId) return false
     try {
-      if (lstatSync(this.opts.sockPath).isSocket()) unlinkSync(this.opts.sockPath)
-    } catch {}
+      const st = lstatSync(this.opts.sockPath)
+      return st.dev === this.sockId.dev && st.ino === this.sockId.ino
+    } catch {
+      return false
+    }
+  }
+
+  private checkOwnership(): void {
+    if (!this.server || this.ownsSocketPath()) return
+    if (this.ownershipTimer) clearInterval(this.ownershipTimer)
+    this.ownershipTimer = null
+    this.log(`${this.opts.sockPath} が自分のソケットを指していない（消されたか、別の router が取った）。client がつなげないので止める`)
+    this.opts.onLost?.()
   }
 
   /** つながっている client の名前 */
@@ -176,8 +233,19 @@ export class RouterHub {
       this.log(`許可の答え ${requestId} の届け先が分からない（router の起動し直しより前の確認か、すでに答えたもの）`)
       return false
     }
-    if (!this.send(owner, { t: 'permission', requestId, behavior })) {
-      this.log(`許可の答え ${requestId} を届けられない（${owner} がつながっていない）`)
+    const conn = this.clients.get(owner.name)
+    if (!conn) {
+      this.log(`許可の答え ${requestId} を届けられない（${owner.name} がつながっていない）`)
+      return false
+    }
+    // 同じ名前でも、確認を出したあとに別のセッションへ入れ替わっていたら、その答えを受ける相手はもういない
+    if (conn.pid !== owner.pid) {
+      this.permissionOwners.delete(requestId)
+      this.log(`許可の答え ${requestId} を届けない（${owner.name} は確認を出したあとで別のセッションに入れ替わった）`)
+      return false
+    }
+    if (!writeMessage(conn.sock, { t: 'permission', requestId, behavior })) {
+      this.log(`許可の答え ${requestId} を届けられない（${owner.name} との接続が切れた）`)
       return false
     }
     this.permissionOwners.delete(requestId)
@@ -222,7 +290,7 @@ export class RouterHub {
   }
 
   private onConnection(sock: Socket): void {
-    const conn: Conn = { sock, name: null, claudePid: null, helloTimer: null }
+    const conn: Conn = { sock, name: null, pid: null, claudePid: null, helloTimer: null }
     this.conns.add(conn)
     conn.helloTimer = setTimeout(() => {
       if (conn.name) return
@@ -275,7 +343,7 @@ export class RouterHub {
           input_preview: String(p.input_preview ?? ''),
         }
         this.permissionOwners.delete(params.request_id)
-        this.permissionOwners.set(params.request_id, conn.name)
+        this.permissionOwners.set(params.request_id, { name: conn.name, pid: conn.pid })
         if (this.permissionOwners.size > MAX_PERMISSION_OWNERS) {
           const oldest = this.permissionOwners.keys().next().value
           if (oldest) this.permissionOwners.delete(oldest)
@@ -316,6 +384,7 @@ export class RouterHub {
       this.log(`${name} が新しくつないだので、古い接続に superseded を送って切った`)
     }
     conn.name = name
+    conn.pid = typeof m.pid === 'number' ? m.pid : null
     conn.claudePid = typeof m.claudePid === 'number' ? m.claudePid : null
     this.clients.set(name, conn)
     writeMessage(conn.sock, { t: 'welcome', proto: ROUTER_PROTO })
@@ -359,42 +428,29 @@ export class RouterHub {
 }
 
 /**
- * 起動の手順を、ロックファイル（O_EXCL で作る）で 1 つずつにする。ほかの router が持っていれば少し待ち、
- * 待っても空かなければ RouterBusyError。持ち主が途中で落ちて残ったロックは、古ければ消してやり直す
+ * 待ち受け中のソケット tmp を、本来の名前 path にハードリンクで付ける。path がすでにあれば、前の router が
+ * 落ちて残したものなら消してやり直し、別の router が待ち受けていれば RouterBusyError
  */
-async function withStartLock(lockPath: string, fn: () => Promise<void>): Promise<void> {
-  const deadline = Date.now() + START_LOCK_WAIT_MS
-  for (;;) {
+async function claimSocketPath(tmp: string, path: string): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      closeSync(openSync(lockPath, 'wx', 0o600))
-      break
+      linkSync(tmp, path)
+      return
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
     }
-    try {
-      if (Date.now() - statSync(lockPath).mtimeMs > START_LOCK_STALE_MS) {
-        unlinkSync(lockPath)
-        continue
-      }
-    } catch {
-      continue // 確かめているあいだに消えた。もう一度作ってみる
-    }
-    if (Date.now() > deadline) throw new RouterBusyError(`別の router が起動の途中（${lockPath}）`)
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await clearStaleSocket(path)
   }
-  try {
-    await fn()
-  } finally {
-    try {
-      unlinkSync(lockPath)
-    } catch {}
-  }
+  throw new RouterBusyError(`${path} をほかの router と取り合って取れなかった`)
 }
 
 /** 前の router が残したソケットファイルを消す。別の router が動いていれば RouterBusyError */
 async function clearStaleSocket(path: string): Promise<void> {
+  let ino: number
   try {
-    if (!lstatSync(path).isSocket()) throw new Error(`${path} はソケットではない。中身を確かめてから消してね`)
+    const st = lstatSync(path)
+    if (!st.isSocket()) throw new Error(`${path} はソケットではない。中身を確かめてから消してね`)
+    ino = st.ino
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return
     throw e
@@ -411,10 +467,12 @@ async function clearStaleSocket(path: string): Promise<void> {
         return
       }
       try {
-        unlinkSync(path)
+        // 確かめているあいだに別の router が名前を取っていたら、それは消さない（呼び出し側がもう一度確かめる）
+        if (lstatSync(path).ino === ino) unlinkSync(path)
         resolve()
       } catch (unlinkErr) {
-        reject(unlinkErr)
+        if ((unlinkErr as NodeJS.ErrnoException).code === 'ENOENT') resolve()
+        else reject(unlinkErr)
       }
     })
   })

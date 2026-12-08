@@ -545,7 +545,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (!hooks.permissionVerdict(request_id, behavior as PermissionBehavior)) {
     // 確認を出したセッションがつながっていないか、router が起動し直して届け先を忘れた。ボタンは残して、本人にだけ伝える
     await interaction
-      .reply({ content: 'この確認を出したセッションに答えを届けられなかったよ（つながっていないか、受け口が起動し直して届け先が分からない）。ターミナルで答えてね。', flags: MessageFlags.Ephemeral })
+      .reply({ content: 'この確認を出したセッションに答えを届けられなかったよ（つながっていない、別のセッションに入れ替わった、受け口が起動し直して届け先が分からない、のどれか）。ターミナルで答えてね。', flags: MessageFlags.Ephemeral })
       .catch(() => {})
     return
   }

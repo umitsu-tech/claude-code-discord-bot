@@ -4,7 +4,7 @@
 
 ## v0.13.0（2026-12-08）
 
-- #113 受け口（router）を追加（段階 2。つなぐのは常駐の 1 本だけで、Discord から見た動きは今までと同じ）。`channel/router.ts` が gateway の接続を 1 本だけ持ち、`DISCORD_ROUTER_SOCK` を付けて起動した channel サーバーは自分でログインせず、Unix ソケット（`router.sock`、改行区切りの JSON）で router につなぐ。ツール・受信の絞り込み・許可のボタン・スラッシュコマンド・Bot のステータス・ボイスは router、`/model`・`/effort`・`/restart` は client が受け持つ。行き先はスレッドの対応表（`threads.json`、今は空）で決め、無いものは常駐（`default`）へ。常駐がつながっていないあいだは 100 件まで預かる。許可の答えは確認を出した client にだけ返す。同じ名前の client が新しくつないだら古い方を `superseded` で切る。systemd のユニットの雛形（`scripts/discord-router.service`）と起動スクリプト（`scripts/start-router.sh`）、切り替えと戻し方の手順を追加。環境変数が無ければ今までどおり。server-admin は今のまま各セッションで動かす
+- #113 受け口（router）を追加（段階 2。つなぐのは常駐の 1 本だけで、Discord から見た動きは今までと同じ）。`channel/router.ts` が gateway の接続を 1 本だけ持ち、`DISCORD_ROUTER_SOCK` を付けて起動した channel サーバーは自分でログインせず、Unix ソケット（`router.sock`、改行区切りの JSON）で router につなぐ。ツール・受信の絞り込み・許可のボタン・スラッシュコマンド・Bot のステータス・ボイスは router、`/model`・`/effort`・`/restart` は client が受け持つ。行き先はスレッドの対応表（`threads.json`、今は空）で決め、無いものは常駐（`default`）へ。常駐がつながっていないあいだは 100 件まで預かる。許可の答えは確認を出した client にだけ返す（同じ名前でも別のセッションに入れ替わっていたら返さない）。同じ名前の client が新しくつないだら古い方を `superseded` で切る。systemd のユニットの雛形（`scripts/discord-router.service`）と起動スクリプト（`scripts/start-router.sh`）、切り替えと戻し方の手順を追加。router はソケットを自分だけの名前で待ち受けてからハードリンクで `router.sock` に付け（同時に起動しても取れるのは 1 つ）、名前を消されたり取られたりしたら止まる。`start-discord.sh` は tmux サーバーの環境に残った `DISCORD_ROUTER_*` を外してから起動する。環境変数が無ければ今までどおり。server-admin は今のまま各セッションで動かす
 
 ## v0.12.1（2026-12-08）
 

@@ -54,6 +54,9 @@ const hub = new RouterHub({
   threadsFile: join(stateDir, 'threads.json'),
   callTool,
   onPermissionRequest: params => sendPermissionRequest(params),
+  // ソケットの名前を消された・取られたら、client がつなげない router が Discord につながり続けないよう止める。
+  // 終了コード 1 なので systemd が起こし直し、別の router が動いていれば、そこで終了コード 2 で止まる
+  onLost: () => shutdown('ソケットを失った', 1),
 })
 
 // gateway にログインする前に待ち受けを始める。別の router が動いていたら、IDENTIFY を使わずに止まる
@@ -65,15 +68,15 @@ try {
 }
 
 let shuttingDown = false
-function shutdown(signal: string): void {
+function shutdown(reason: string, code = 0): void {
   if (shuttingDown) return
   shuttingDown = true
-  log(`${signal} を受けたので止める`)
-  setTimeout(() => process.exit(0), 3000)
-  void Promise.allSettled([hub.stop(), destroyGateway()]).finally(() => process.exit(0))
+  log(`${reason}ので止める`)
+  setTimeout(() => process.exit(code), 3000)
+  void Promise.allSettled([hub.stop(), destroyGateway()]).finally(() => process.exit(code))
 }
-process.on('SIGTERM', () => shutdown('SIGTERM'))
-process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM を受けた'))
+process.on('SIGINT', () => shutdown('SIGINT を受けた'))
 
 startGateway(TOKEN, {
   deliver: async params => hub.deliver(params),

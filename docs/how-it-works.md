@@ -282,7 +282,8 @@ channel サーバーは、環境変数 `DISCORD_ROUTER_SOCK`（ソケットの�
 - `default` がつながっていないあいだに届いたメッセージ・スラッシュコマンド・文字起こしは、100 件まで預かり、つながったら順に渡します。超えたら古いものから捨てます。預かりはメモリだけなので、router を止めると消えます
 - client は、Claude Code との初期化（MCP の `initialized`）が済んでから router につなぎます。済む前に預かりを渡すと取りこぼされるおそれがあるためです
 - client は、router につなげないとき・切れたときは 0.5 秒から 10 秒まで間隔を延ばしながらつなぎ直します。自分でログインし直すことはしません（router が戻ったときに接続が 2 本になり、返事が二重になるため）。つながっていないあいだのツールの呼び出しは、つながるまで 15 秒待ってから送り、それでも駄目ならエラーを返します
-- router が起動し直すと、答えの出ていない許可の確認の届け先を忘れます。そのボタンを押すと「届けられなかった」と本人にだけ返るので、ターミナルで答えてください
+- 許可の確認は、出した client の名前と channel サーバーの PID で覚え、答えはその client にだけ返します。同じ名前でも、確認を出したあとで別のセッションに入れ替わっていたら（`/restart` など）届けません
+- router が起動し直すと、答えの出ていない許可の確認の届け先を忘れます。届け先の分からないボタンを押すと「届けられなかった」と本人にだけ返るので、ターミナルで答えてください
 
 ソケットのメッセージ（`channel/router-protocol.ts`）:
 
@@ -290,6 +291,8 @@ channel サーバーは、環境変数 `DISCORD_ROUTER_SOCK`（ソケットの�
 - router → client: `welcome`、`channel`（Claude へ渡すもの）、`permission`（許可の答え）、`sessionControl`（`/model` などの依頼）、`toolResult`、`superseded`
 
 ソケットは持ち主だけが読み書きできるようにします（0600）。つなげる人は Bot として Discord に書き込めるためです。
+
+router は、まず自分だけの名前（`router.sock.<PID>-<乱数>`）で待ち受け、そのソケットを `router.sock` にハードリンクで付けます。名前がすでにあるとリンクは失敗するので、同時に起動しても名前を取れるのは 1 つだけです。前の router が落ちて残したソケットは、つないでみて誰も待ち受けていなければ消してから取ります。起動したあとも 2 秒ごとに `router.sock` が自分のソケットを指しているかを確かめ、消されたり別の router に取られたりしていたら止まります（終了コード 1）。client がつなげない router が Discord につながり続けないようにするためです。
 
 ### 動かし方
 
@@ -308,7 +311,7 @@ router は channel サーバーとは別のプロセスで、systemd のユー�
 
    置き場を既定から変えている（`DISCORD_STATE_DIR`、`DISCORD_BOT_STATE_DIR`、`DISCORD_BOT_STATUSLINE_DIR`）なら、同じ値を `router.env` にも書きます。router とセッションで置き場が違うと、受信の絞り込みやペアリングが食い違います。`DISCORD_SLASH_COMMANDS` と `DISCORD_PRESENCE_MODE` も、今までどおり `.env` ではなくこちらに書きます
 
-3. 起こし直しの決まり: `Restart=on-failure` で、間隔は 10 秒から 5 分まで延ばし（`RestartSteps`、systemd 254 から）、1 時間に 20 回を超えたら止めたままにします（`StartLimitBurst`）。起動のたびに Discord の IDENTIFY（24 時間で 1000 回まで。使い切るとトークンが無効にされる）を使うので、起こし直しが続いても使い切らないようにするためです。トークンが無い・別の router がすでに動いている、のような設定の誤りは終了コード 2 で終わり、起こし直しません（`RestartPreventExitStatus=2`）。router はソケットで待ち受けてから gateway にログインするので、2 本目の router は IDENTIFY を使わずに止まります
+3. 起こし直しの決まり: `Restart=on-failure` で、間隔は 10 秒から 5 分まで延ばし（`RestartSteps`、systemd 254 から）、1 時間に 20 回を超えたら止めたままにします（`StartLimitBurst`）。起動のたびに Discord の IDENTIFY（24 時間で 1000 回まで。使い切るとトークンが無効にされる）を使うので、起こし直しが続いても使い切らないようにするためです。トークンが無い・別の router がすでに動いている、のような設定の誤りは終了コード 2 で終わり、起こし直しません（`RestartPreventExitStatus=2`）。router はソケットで待ち受けてから gateway にログインするので、2 本目の router は IDENTIFY を使わずに止まります。ソケットの名前を失って止まったとき（終了コード 1）は起こし直され、別の router が動いていれば、そこで終了コード 2 で止まります
 4. ログは `journalctl --user -u discord-router -f` で見ます。ログインしていないあいだも動かすなら `loginctl enable-linger "$USER"` を一度実行します
 
 ### 切り替えの手順
@@ -342,7 +345,7 @@ router と、自分でログインする常駐を同時に動かすと、同じ�
    systemctl --user disable --now discord-router
    ```
 
-3. 環境変数なしで常駐を起こします（シェルに `DISCORD_ROUTER_SOCK` を export しているなら、先に `unset DISCORD_ROUTER_SOCK`）
+3. 環境変数なしで常駐を起こします（シェルに `DISCORD_ROUTER_SOCK` を export しているなら、先に `unset DISCORD_ROUTER_SOCK`。tmux サーバーの環境に残った値は、`start-discord.sh` が外してから起動します）
 
    ```sh
    scripts/start-discord.sh --resume <session-id>

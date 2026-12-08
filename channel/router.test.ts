@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createConnection } from 'node:net'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import type { ChannelParams, PermissionRequestParams, ToolArgs } from './mcp'
@@ -24,7 +24,9 @@ async function waitFor(cond: () => boolean, ms = 2000): Promise<void> {
   }
 }
 
-async function startHub(opts: { maxBuffer?: number; threads?: Record<string, { client: string }> } = {}) {
+async function startHub(
+  opts: { maxBuffer?: number; threads?: Record<string, { client: string }>; onLost?: () => void; ownershipCheckMs?: number } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'router-test-'))
   const threadsFile = join(dir, 'threads.json')
   if (opts.threads) writeFileSync(threadsFile, JSON.stringify({ threads: opts.threads }))
@@ -34,6 +36,8 @@ async function startHub(opts: { maxBuffer?: number; threads?: Record<string, { c
     sockPath: join(dir, 'router.sock'),
     threadsFile,
     maxBuffer: opts.maxBuffer,
+    onLost: opts.onLost,
+    ownershipCheckMs: opts.ownershipCheckMs,
     log: quiet,
     callTool: async (name, args) => {
       calls.push({ name, args })
@@ -202,6 +206,25 @@ describe('RouterHub and RouterLink', () => {
     expect(hub.permissionVerdict('zzzzz', 'deny')).toBe(false)
   })
 
+  test('does not hand a verdict to a different session that took over the same name', async () => {
+    const { hub, sockPath, permissions } = await startHub()
+    // 確認を出した古いセッション（channel サーバーの PID 1）を、生のソケットでまねる
+    const raw = createConnection(sockPath)
+    cleanups.push(() => void raw.destroy())
+    let rawGot = ''
+    raw.on('data', d => { rawGot += d.toString() })
+    raw.write(JSON.stringify({ t: 'hello', name: 'default', proto: 1, pid: 1, claudePid: null }) + '\n')
+    await waitFor(() => rawGot.includes('welcome'))
+    raw.write(JSON.stringify({ t: 'permissionRequest', params: { request_id: 'qwert', tool_name: 'Bash', description: 'd', input_preview: '{}' } }) + '\n')
+    await waitFor(() => permissions.length === 1)
+    // 同じ名前の別のセッション（このテストのプロセスの PID）に入れ替わる
+    const fresh = connect(sockPath)
+    await waitFor(() => fresh.link.isConnected() && rawGot.includes('superseded'))
+    expect(hub.permissionVerdict('qwert', 'allow')).toBe(false)
+    await Bun.sleep(50)
+    expect(fresh.verdicts).toHaveLength(0)
+  })
+
   test('passes /model and friends to the client and reports when no session is connected', async () => {
     const { hub, sockPath } = await startHub()
     const req = { action: 'model' as const, value: 'sonnet', chatId: 'c1' }
@@ -249,6 +272,29 @@ describe('RouterHub and RouterLink', () => {
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
     const rejected = results.find(r => r.status === 'rejected') as PromiseRejectedResult
     expect(rejected.reason).toBeInstanceOf(RouterBusyError)
+  })
+
+  test('notices when its socket name is taken, and leaves the new owner alone when it stops', async () => {
+    let lost = 0
+    const { hub, dir, sockPath } = await startHub({ onLost: () => lost++, ownershipCheckMs: 20 })
+    expect(hub.ownsSocketPath()).toBe(true)
+    expect(readdirSync(dir)).toEqual(['router.sock']) // 一時の名前は残さない
+    // 名前を消され、別の router がそこで待ち受けた
+    rmSync(sockPath)
+    const other = new RouterHub({
+      sockPath,
+      threadsFile: join(dir, 'threads.json'),
+      log: quiet,
+      callTool: async () => ({ content: [] }),
+      onPermissionRequest: quiet,
+    })
+    await other.start()
+    cleanups.push(() => other.stop())
+    await waitFor(() => lost === 1)
+    await hub.stop()
+    expect(other.ownsSocketPath()).toBe(true)
+    const { link } = connect(sockPath)
+    await waitFor(() => link.isConnected())
   })
 
   test('fails a tool call when the router is not there', async () => {
