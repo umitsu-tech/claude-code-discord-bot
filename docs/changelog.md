@@ -2,6 +2,10 @@
 
 版ごとの変更点をまとめる。1 件 1〜2 行、Issue と PR の番号つき。詳しい経緯は [archive/migration-plan.md](archive/migration-plan.md) を参照。
 
+## v0.12.1（2026-12-08）
+
+- #113 受け口（router）の準備として、`channel/server.ts` を `gateway.ts`（Discord の側）・`mcp.ts`（MCP の側）・`access.ts`（.env と access.json）に分けた。動きは変えていない。`session-control.ts` は Discord の Client の代わりに投稿の関数を受け取る形にした
+
 ## v0.12.0（2026-12-07）
 
 - #110 server-admin の `edit_channel` に `category_id` を追加し、チャンネルのカテゴリ（親）を移せるようにした。空文字ならカテゴリから外し、省略したときは変えない。権限をカテゴリに合わせる指定（`lock_permissions`）は Modify Channel に無いので出していない

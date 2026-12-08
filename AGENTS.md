@@ -19,9 +19,9 @@ Claude Code の公式 Discord プラグインに無い機能を補う自作プ�
 
 ## 現在の状況
 
-- 最終更新: 2026-12-07
-- いまの版と稼働状態: main は v0.11.0（#103・#105 は 2026-11-19 にマージ済み。プラグインの導入済みの版も 0.11.0）。v0.12.0（#110）は PR マージ待ち。管理者設定 allowedChannelPlugins で承認したうえで `DISCORD_BOT_CHANNEL_MODE=fork discord-start` で起動する。フォーク版 channel サーバーが送受信を担当し、公式プラグインは使っていない
-- 直近の完了: server-admin の `edit_channel` でカテゴリを移す `category_id` #110（v0.12.0、PR マージ待ち） / Bot のステータスに作業中のセッションの数 #105（v0.11.0） / reply ツールの Embed と action `embed-command` #103（v0.10.0） / スキルの Opus 5.5 向け書き直しとスクリプト化 #96（v0.9.2） / 複数インスタンス対応とギルド単位の既定 #85〜#93（v0.8.1〜v0.9.1）
+- 最終更新: 2026-12-08
+- いまの版と稼働状態: main は v0.12.0（#110 は 2026-12-07 にマージ済み）。v0.12.1（#113 の準備。server.ts の分割）は PR マージ待ち。管理者設定 allowedChannelPlugins で承認したうえで `DISCORD_BOT_CHANNEL_MODE=fork discord-start` で起動する。フォーク版 channel サーバーが送受信を担当し、公式プラグインは使っていない
+- 直近の完了: server.ts を gateway.ts・mcp.ts・access.ts に分割 #113（v0.12.1、PR マージ待ち。動きは変えていない） / server-admin の `edit_channel` でカテゴリを移す `category_id` #110（v0.12.0） / Bot のステータスに作業中のセッションの数 #105（v0.11.0） / reply ツールの Embed と action `embed-command` #103（v0.10.0） / スキルの Opus 5.5 向け書き直しとスクリプト化 #96（v0.9.2） / 複数インスタンス対応とギルド単位の既定 #85〜#93（v0.8.1〜v0.9.1）
 - 残り・次の一歩: #110 はマージ後に plugin update とセッションの再起動で反映し（server-admin は MCP サーバーなので `/reload-plugins` では入れ替わらない）、実機でチャンネルをカテゴリへ移せるかを確かめる。server-admin にはテストの仕組みが無い。#103・#105 は実機で reply の `embeds`、embed-command の `/sessions`、`.env` の `DISCORD_PRESENCE_AGENTS=on` でのステータスの `作業 N` を確かめた（PR #104・#106 に画像）。embed-command の失敗時（考え中の返事を消して本人にだけ返す）は実機では未確認。テストは `cd channel && bun test`（docs/development.md）。型の検査の仕組みづくりは #107。受信設定のエントリの設計の見直し（#98）は要検討。/clear を Bot 側に寄せる案（#52）は見送り
 - 履歴: docs/changelog.md
 - 関連リソース: リポジトリ https://github.com/umitsu-tech/claude-code-discord-bot（Public）、マーケットプレイス https://github.com/umitsu-tech/claude-plugins、discord-workspace の `memory/tasks.md`（台帳の入口）と `docs/discord-context-control.md`（設計メモ）
