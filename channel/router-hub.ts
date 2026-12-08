@@ -15,7 +15,7 @@
  *   { "threads": { "<スレッドのチャンネル ID>": { "client": "<client の名前>" } } }
  */
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
-import { chmodSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from 'fs'
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from 'fs'
 import { dirname } from 'path'
 import type { ChannelParams, PermissionBehavior, PermissionRequestParams, ToolArgs, ToolResult } from './mcp'
 import type { ControlResult, SessionControlRequest } from './session-control'
@@ -35,6 +35,10 @@ const HELLO_TIMEOUT_MS = 10_000
 const SESSION_CONTROL_TIMEOUT_MS = 2_500
 /** 覚えておく許可の確認の数。答えがターミナルで出たものは消えないので、古いものから捨てる */
 const MAX_PERMISSION_OWNERS = 500
+/** 起動のロックをほかの router が持っているときに待つ時間 */
+const START_LOCK_WAIT_MS = 5_000
+/** これより古いロックは、持ち主が起動の途中で落ちた残りとみなす（起動の手順は数ミリ秒で終わる） */
+const START_LOCK_STALE_MS = 30_000
 
 export type ThreadTable = Record<string, { client: string }>
 
@@ -89,6 +93,8 @@ export class RouterBusyError extends Error {}
 export class RouterHub {
   private server: Server | null = null
   private readonly clients = new Map<string, Conn>()
+  /** 名乗る前のものも含めた、いまの接続すべて（止めるときに閉じる） */
+  private readonly conns = new Set<Conn>()
   private buffer: ChannelParams[] = []
   private readonly permissionOwners = new Map<string, string>()
   private readonly controls = new Map<string, PendingControl>()
@@ -104,24 +110,28 @@ export class RouterHub {
   async start(): Promise<void> {
     const path = this.opts.sockPath
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    await clearStaleSocket(path)
     const server = createServer(sock => this.onConnection(sock))
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(path, () => {
-        server.off('error', reject)
-        resolve()
+    // 「残ったソケットか確かめて消す → 待ち受ける」を、同時に起動したほかの router と重ならないようにする。
+    // 重なると、相手が待ち受けたばかりのソケットを消してしまい、router が 2 つ Discord にログインしうる
+    await withStartLock(`${path}.lock`, async () => {
+      await clearStaleSocket(path)
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(path, () => {
+          server.off('error', reject)
+          resolve()
+        })
       })
+      // ソケットにつなげる人は Discord に書き込める。持ち主だけにする
+      chmodSync(path, 0o600)
     })
-    // ソケットにつなげる人は Discord に書き込める。持ち主だけにする
-    chmodSync(path, 0o600)
     server.on('error', e => this.log(`ソケットのエラー: ${e}`))
     this.server = server
     this.log(`${path} で待ち受けを始めた`)
   }
 
   async stop(): Promise<void> {
-    for (const conn of this.clients.values()) conn.sock.end()
+    for (const conn of this.conns) conn.sock.end()
     const server = this.server
     this.server = null
     if (server) await new Promise<void>(resolve => server.close(() => resolve()))
@@ -213,6 +223,7 @@ export class RouterHub {
 
   private onConnection(sock: Socket): void {
     const conn: Conn = { sock, name: null, claudePid: null, helloTimer: null }
+    this.conns.add(conn)
     conn.helloTimer = setTimeout(() => {
       if (conn.name) return
       this.log('hello が来ない接続を切った')
@@ -240,6 +251,11 @@ export class RouterHub {
     }
     if (!conn.name) {
       this.log(`名乗る前の client からの ${String(m.t)} を捨てた`)
+      return
+    }
+    // superseded を送ったあとも、古い接続は相手が閉じるまで届き続ける。今その名前で登録している接続からのものだけを受ける
+    if (this.clients.get(conn.name) !== conn) {
+      this.log(`置き換わった古い ${conn.name} からの ${String(m.t)} を捨てた`)
       return
     }
     switch (m.t) {
@@ -312,6 +328,7 @@ export class RouterHub {
   }
 
   private onClose(conn: Conn): void {
+    this.conns.delete(conn)
     if (conn.helloTimer) clearTimeout(conn.helloTimer)
     if (conn.name && this.clients.get(conn.name) === conn) {
       this.clients.delete(conn.name)
@@ -338,6 +355,39 @@ export class RouterHub {
     if (!writeMessage(conn.sock, { t: 'toolResult', id, result })) {
       this.log(`${name} の結果を返せなかった（${conn.name} との接続が切れた）`)
     }
+  }
+}
+
+/**
+ * 起動の手順を、ロックファイル（O_EXCL で作る）で 1 つずつにする。ほかの router が持っていれば少し待ち、
+ * 待っても空かなければ RouterBusyError。持ち主が途中で落ちて残ったロックは、古ければ消してやり直す
+ */
+async function withStartLock(lockPath: string, fn: () => Promise<void>): Promise<void> {
+  const deadline = Date.now() + START_LOCK_WAIT_MS
+  for (;;) {
+    try {
+      closeSync(openSync(lockPath, 'wx', 0o600))
+      break
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+    }
+    try {
+      if (Date.now() - statSync(lockPath).mtimeMs > START_LOCK_STALE_MS) {
+        unlinkSync(lockPath)
+        continue
+      }
+    } catch {
+      continue // 確かめているあいだに消えた。もう一度作ってみる
+    }
+    if (Date.now() > deadline) throw new RouterBusyError(`別の router が起動の途中（${lockPath}）`)
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  try {
+    await fn()
+  } finally {
+    try {
+      unlinkSync(lockPath)
+    } catch {}
   }
 }
 

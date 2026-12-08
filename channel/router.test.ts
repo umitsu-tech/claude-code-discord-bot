@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { createConnection } from 'node:net'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import type { ChannelParams, PermissionRequestParams, ToolArgs } from './mcp'
@@ -106,6 +107,16 @@ describe('lineReader', () => {
     expect(got).toEqual([{ t: 'welcome' }, { t: 'superseded' }])
     expect(bad).toEqual(['not json', '[1]'])
   })
+
+  test('keeps a multibyte character that is split across chunks', () => {
+    const got: Record<string, unknown>[] = []
+    const feed = lineReader({ onMessage: m => got.push(m), onBadLine: quiet, onOverflow: quiet })
+    const bytes = Buffer.from('{"t":"channel","text":"日本語🎤"}\n')
+    const cut = bytes.indexOf(Buffer.from('本')) + 1 // 「本」の 3 バイトの途中で切る
+    feed(bytes.subarray(0, cut))
+    feed(bytes.subarray(cut))
+    expect(got).toEqual([{ t: 'channel', text: '日本語🎤' }])
+  })
 })
 
 describe('RouterHub and RouterLink', () => {
@@ -160,6 +171,22 @@ describe('RouterHub and RouterLink', () => {
     expect((await old.link.callTool('reply', {})).isError).toBe(true)
   })
 
+  test('ignores what a superseded connection sends before it closes', async () => {
+    const { sockPath, calls } = await startHub()
+    // 送る側を閉じずに書き続けられるソケットで、置き換わったあとの古い接続をまねる
+    const raw = createConnection({ path: sockPath, allowHalfOpen: true })
+    cleanups.push(() => void raw.destroy())
+    let rawGot = ''
+    raw.on('data', d => { rawGot += d.toString() })
+    raw.write(JSON.stringify({ t: 'hello', name: 'default', proto: 1, pid: 1, claudePid: null }) + '\n')
+    await waitFor(() => rawGot.includes('welcome'))
+    const fresh = connect(sockPath)
+    await waitFor(() => rawGot.includes('superseded') && fresh.link.isConnected())
+    raw.write(JSON.stringify({ t: 'tool', id: 'x', name: 'reply', args: { chat_id: 'c1', text: 'stale' } }) + '\n')
+    await Bun.sleep(100)
+    expect(calls).toHaveLength(0)
+  })
+
   test('returns a permission verdict only to the client that asked', async () => {
     const { hub, sockPath, permissions } = await startHub()
     const main = connect(sockPath)
@@ -194,6 +221,34 @@ describe('RouterHub and RouterLink', () => {
       onPermissionRequest: quiet,
     })
     await expect(second.start()).rejects.toBeInstanceOf(RouterBusyError)
+  })
+
+  test('lets only one of two routers started at the same moment listen', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'router-test-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    // 前の router が落ちて残したソケットファイルがある状態（待ち受けたまま SIGKILL で止める）から、2 つを同時に起こす
+    const sockPath = join(dir, 'router.sock')
+    const dead = Bun.spawn(['bun', '-e', `require('node:net').createServer().listen(${JSON.stringify(sockPath)}); setInterval(() => {}, 1000)`])
+    await waitFor(() => existsSync(sockPath), 5000)
+    dead.kill('SIGKILL')
+    await dead.exited
+    const hubs = [0, 1].map(
+      () =>
+        new RouterHub({
+          sockPath,
+          threadsFile: join(dir, 'threads.json'),
+          log: quiet,
+          callTool: async () => ({ content: [] }),
+          onPermissionRequest: quiet,
+        }),
+    )
+    const results = await Promise.allSettled(hubs.map(h => h.start()))
+    cleanups.push(async () => {
+      for (const [i, r] of results.entries()) if (r.status === 'fulfilled') await hubs[i]!.stop()
+    })
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    const rejected = results.find(r => r.status === 'rejected') as PromiseRejectedResult
+    expect(rejected.reason).toBeInstanceOf(RouterBusyError)
   })
 
   test('fails a tool call when the router is not there', async () => {

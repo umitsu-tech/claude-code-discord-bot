@@ -20,6 +20,7 @@
  *   superseded            {}                               同じ名前の新しい client に置き換わった。client はつなぎ直さない
  */
 import type { Socket } from 'node:net'
+import { StringDecoder } from 'node:string_decoder'
 import { homedir } from 'os'
 import { join } from 'path'
 import type { ChannelParams, PermissionBehavior, PermissionRequestParams, ToolArgs, ToolResult } from './mcp'
@@ -71,8 +72,10 @@ export function lineReader(handlers: {
   onOverflow(): void
 }): (chunk: Buffer) => void {
   let buf = ''
+  // 日本語や絵文字の途中で塊（chunk）が切れても化けないよう、文字の途中のバイトは次の塊まで持ち越す
+  const decoder = new StringDecoder('utf8')
   return chunk => {
-    buf += chunk.toString('utf8')
+    buf += decoder.write(chunk)
     let idx: number
     while ((idx = buf.indexOf('\n')) !== -1) {
       const line = buf.slice(0, idx)
