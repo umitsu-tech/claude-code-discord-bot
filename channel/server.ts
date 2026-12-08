@@ -17,6 +17,8 @@
  *     answer with its JSON output as embeds, without a Claude turn
  *   - split into access.ts (.env and access.json), gateway.ts (the Discord side: gateway, gate, tools,
  *     buttons, slash commands) and mcp.ts (the MCP side: tool list, notifications). This file only wires them
+ *   - router.ts / router-hub.ts / router-link.ts: one router process owns the gateway connection; with
+ *     DISCORD_ROUTER_SOCK set, this server runs as a client of it over a Unix socket and never logs in
  */
 /**
  * Discord channel for Claude Code.
@@ -32,23 +34,17 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ENV_FILE, initAccess, loadEnvFile } from './access'
 import { createMcpServer } from './mcp'
-import { callTool, destroyGateway, postToChannel, sendPermissionRequest, startGateway } from './gateway'
-import { switchSetting, restartSession, notifyRestartDone } from './session-control'
+import { findClaudePid } from './presence'
+import { RouterLink } from './router-link'
+import { DEFAULT_CLIENT } from './router-protocol'
+import { switchSetting, restartSession, notifyRestartDone, type PostFn } from './session-control'
 
+// 受け口（router）の client として動くか。.env を読む前の環境変数だけで決める。
+// .env に書いても切り替わらないので、環境変数なしで起動し直せば、いつでも自分で gateway にログインする形に戻る
+const ROUTER_SOCK = process.env.DISCORD_ROUTER_SOCK
+
+// client のときも .env は読む（/restart の補助スクリプトが失敗を知らせるトークンなどを引き継ぐため）。ログインはしない
 loadEnvFile()
-
-const TOKEN = process.env.DISCORD_BOT_TOKEN
-
-if (!TOKEN) {
-  process.stderr.write(
-    `discord channel: DISCORD_BOT_TOKEN required\n` +
-    `  set in ${ENV_FILE}\n` +
-    `  format: DISCORD_BOT_TOKEN=MTIz...\n`,
-  )
-  process.exit(1)
-}
-
-initAccess()
 
 // Last-resort safety net — without these the process dies silently on any
 // unhandled promise rejection. With them it logs and keeps serving tools.
@@ -59,38 +55,120 @@ process.on('uncaughtException', err => {
   process.stderr.write(`discord channel: uncaught exception: ${err}\n`)
 })
 
-const mcp = createMcpServer({
-  callTool,
-  onPermissionRequest: sendPermissionRequest,
-})
-
-await mcp.server.connect(new StdioServerTransport())
-
 // When Claude Code closes the MCP connection, stdin gets EOF. Without this
 // the gateway stays connected as a zombie holding resources.
 let shuttingDown = false
-function shutdown(): void {
-  if (shuttingDown) return
-  shuttingDown = true
-  process.stderr.write('discord channel: shutting down\n')
-  setTimeout(() => process.exit(0), 2000)
-  void destroyGateway().finally(() => process.exit(0))
+function onShutdown(close: () => Promise<void>): void {
+  const shutdown = (): void => {
+    if (shuttingDown) return
+    shuttingDown = true
+    process.stderr.write('discord channel: shutting down\n')
+    setTimeout(() => process.exit(0), 2000)
+    void close().finally(() => process.exit(0))
+  }
+  process.stdin.on('end', shutdown)
+  process.stdin.on('close', shutdown)
+  process.on('SIGTERM', shutdown)
+  process.on('SIGINT', shutdown)
 }
-process.stdin.on('end', shutdown)
-process.stdin.on('close', shutdown)
-process.on('SIGTERM', shutdown)
-process.on('SIGINT', shutdown)
 
-startGateway(TOKEN, {
-  deliver: params => mcp.notifyChannel(params),
-  permissionVerdict: (requestId, behavior) => {
-    void mcp.notifyPermission(requestId, behavior)
-    return true
-  },
-  sessionControl: async req =>
-    req.action === 'restart'
-      ? restartSession(req.resume, req.chatId)
-      : switchSetting(req.action, req.value, req.chatId, postToChannel),
-  // Discord からの /restart で起動し直された場合、依頼元のチャンネルへ完了を伝える
-  onReady: () => void notifyRestartDone(postToChannel),
-})
+if (ROUTER_SOCK) await runClient(ROUTER_SOCK)
+else await runDirect()
+
+/** 今までの形。自分で gateway にログインし、Discord とのやりとりをすべてこのプロセスで行う */
+async function runDirect(): Promise<void> {
+  const TOKEN = process.env.DISCORD_BOT_TOKEN
+
+  if (!TOKEN) {
+    process.stderr.write(
+      `discord channel: DISCORD_BOT_TOKEN required\n` +
+      `  set in ${ENV_FILE}\n` +
+      `  format: DISCORD_BOT_TOKEN=MTIz...\n`,
+    )
+    process.exit(1)
+  }
+
+  initAccess()
+
+  // client のときは Discord の側を読み込まない（discord.js の Client を作らない）ので、ここで読む
+  const { callTool, destroyGateway, postToChannel, sendPermissionRequest, startGateway } = await import('./gateway')
+
+  const mcp = createMcpServer({
+    callTool,
+    onPermissionRequest: sendPermissionRequest,
+  })
+
+  await mcp.server.connect(new StdioServerTransport())
+  onShutdown(destroyGateway)
+
+  startGateway(TOKEN, {
+    deliver: params => mcp.notifyChannel(params),
+    permissionVerdict: (requestId, behavior) => {
+      void mcp.notifyPermission(requestId, behavior)
+      return true
+    },
+    sessionControl: async req =>
+      req.action === 'restart'
+        ? restartSession(req.resume, req.chatId)
+        : switchSetting(req.action, req.value, req.chatId, postToChannel),
+    // Discord からの /restart で起動し直された場合、依頼元のチャンネルへ完了を伝える
+    onReady: () => void notifyRestartDone(postToChannel),
+  })
+}
+
+/**
+ * 受け口（router）の client として動く。gateway にはログインせず、Discord とのやりとりは router に任せる。
+ * このプロセスに残るのは、MCP（Claude Code とのやりとり）と、claude のペインへの打ち込み（/model・/effort・/restart）だけ
+ */
+async function runClient(sockPath: string): Promise<void> {
+  const name = process.env.DISCORD_ROUTER_CLIENT || DEFAULT_CLIENT
+  const log = (msg: string): void => {
+    process.stderr.write(`discord channel: ${msg}\n`)
+  }
+  log(`受け口（router）の client として動く（${sockPath}、名前 ${name}）。gateway にはログインしない`)
+
+  // 切り替えの完了の知らせなどは、reply ツールと同じ道で router に投稿してもらう
+  const post: PostFn = async (chatId, text) => {
+    const r = await link.callTool('reply', { chat_id: chatId, text })
+    if (r.isError) throw new Error(r.content.map(c => c.text).join(' '))
+  }
+
+  const mcp = createMcpServer({
+    callTool: (toolName, args) => link.callTool(toolName, args),
+    onPermissionRequest: params => link.sendPermissionRequest(params),
+  })
+
+  const link: RouterLink = new RouterLink({
+    sockPath,
+    name,
+    claudePid: findClaudePid(),
+    onChannel: params => {
+      mcp.notifyChannel(params).catch(err => log(`failed to deliver to Claude: ${err}`))
+    },
+    onPermission: (requestId, behavior) => {
+      void mcp.notifyPermission(requestId, behavior)
+    },
+    onSessionControl: async req =>
+      req.action === 'restart'
+        ? restartSession(req.resume, req.chatId)
+        : switchSetting(req.action, req.value, req.chatId, post),
+    // /restart で起動し直されたなら、router につながったところで依頼元のチャンネルへ完了を伝える
+    onWelcome: first => {
+      if (first) void notifyRestartDone(post)
+    },
+  })
+
+  // Claude Code との初期化が済んでから router につなぐ。済む前に預かりのメッセージを渡すと、取りこぼされるおそれがあるため。
+  // initialized が来ないときに黙ったままにならないよう、10 秒たったらつなぐ
+  let started = false
+  const startLink = (): void => {
+    if (started) return
+    started = true
+    link.start()
+  }
+  mcp.server.oninitialized = startLink
+  setTimeout(startLink, 10_000).unref()
+
+  await mcp.server.connect(new StdioServerTransport())
+  onShutdown(async () => link.stop())
+}

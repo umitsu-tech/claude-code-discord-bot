@@ -249,6 +249,110 @@ Discord の `speaking` の `end` イベントは使わない。日本語の間�
 
 いずれも `deferReply` → `editReply` で本人にだけ返す（voice プロセスとの往復に最大 30 秒かかるため）。
 
+## 受け口（router）
+
+既定では、各セッションの channel サーバーが自分で Discord の gateway にログインします。受け口（router）を使うと、gateway の接続を router の 1 本にまとめ、各セッションの channel サーバーはローカルの Unix ソケットで router につなぎます。スレッドごとに担当のセッションを付ける（#113）ための土台です。今の段階でつなぐのは常駐の 1 本だけで、Discord から見た動きは今までと同じです。
+
+```
+Discord ══ gateway（1 本） ══ router（systemd のユーザーのサービス。channel/router.ts）
+                               │ ~/.claude/discord-bot/router.sock（改行区切りの JSON）
+                               └── 常駐の claude の channel サーバー（client、名前 default）
+```
+
+channel サーバーは、環境変数 `DISCORD_ROUTER_SOCK`（ソケットのパス）があるときだけ client として動き、ログインしません。無ければ今までどおり自分でログインします。この切り替えは起動したときの環境変数だけで決まり、置き場の `.env` に書いても効きません。router を止めて、環境変数なしで常駐を起動し直せば、いつでも今の形に戻せます。
+
+### どちらで何を動かすか
+
+| 受け持ち | 置き場所 | 理由 |
+| --- | --- | --- |
+| gateway の接続、受信の絞り込み（access.json）、ペアリング | router | 接続を 1 本にするため |
+| reply・fetch_messages・react・edit_message・download_attachment | router | client からソケットで送り、router が実行して結果を返す。添付のダウンロード先（置き場の `inbox/`）は同じマシンなのでそのまま読める |
+| 許可の確認（DM のボタン、`yes xxxxx` の返事） | router | 答えは、確認を出した client にだけ返す（request_id で覚える） |
+| スラッシュコマンドの登録と受け付け、Bot のステータス | router | `/ctx` のようなスキルの呼び出しは client に渡す。ステータスは常駐の client が名乗った claude の PID のダンプで描く（つながっていなければ「Claude セッションなし」） |
+| `/model`・`/effort`・`/restart` | client | ペインは claude の PID からしか引けないので、router が client に回し、client が今までと同じ `session-control.ts` で打ち込む。結果は 2.5 秒まで待って Discord に返す |
+| `/restart` の完了の知らせ | client | 起動し直した client が router に初めてつながったところで、reply と同じ道で投稿する |
+| ボイス（`/voice`、voice.sock の中継） | router | gateway のボイスのイベントを使うため。voice プロセスは router が起こす。常駐の `/restart` ではボイスチャンネルから外れなくなり、そのあいだの文字起こしは預かって新しいセッションに渡す。router を起こし直すと外れる |
+| embed-command | router | 決まったコマンドを動かすだけなので。作業ディレクトリと環境変数は router のもの（下の「動かし方」の PATH） |
+| server-admin（MCP） | 各セッション（今のまま） | gateway を持たず、REST を直接呼ぶだけなので router と関係しない |
+
+### 振り分けと預かり
+
+- client は最初に名前（`DISCORD_ROUTER_CLIENT`、既定 `default`）を名乗ります。同じ名前の client が新しくつないだら、router は古い方に `superseded` を送って切ります。`/restart` で新旧のセッションが重なったときや、うっかり 2 本立てたときに返事が二重にならないようにするためで、切られた側はつなぎ直しません
+- 行き先は、スレッドとセッションの対応表 `~/.claude/discord-bot/threads.json`（`{"threads": {"<スレッドの ID>": {"client": "<名前>"}}}`）で決めます。表に無いもの、表の client がつながっていないものは `default` に渡します。今の段階では表は空（ファイルが無くてよい）で、すべて `default` に渡ります
+- `default` がつながっていないあいだに届いたメッセージ・スラッシュコマンド・文字起こしは、100 件まで預かり、つながったら順に渡します。超えたら古いものから捨てます。預かりはメモリだけなので、router を止めると消えます
+- client は、Claude Code との初期化（MCP の `initialized`）が済んでから router につなぎます。済む前に預かりを渡すと取りこぼされるおそれがあるためです
+- client は、router につなげないとき・切れたときは 0.5 秒から 10 秒まで間隔を延ばしながらつなぎ直します。自分でログインし直すことはしません（router が戻ったときに接続が 2 本になり、返事が二重になるため）。つながっていないあいだのツールの呼び出しは、つながるまで 15 秒待ってから送り、それでも駄目ならエラーを返します
+- 許可の確認は、出した client の名前と channel サーバーの PID で覚え、答えはその client にだけ返します。同じ名前でも、確認を出したあとで別のセッションに入れ替わっていたら（`/restart` など）届けません
+- router が起動し直すと、答えの出ていない許可の確認の届け先を忘れます。届け先の分からないボタンを押すと「届けられなかった」と本人にだけ返るので、ターミナルで答えてください
+
+ソケットのメッセージ（`channel/router-protocol.ts`）:
+
+- client → router: `hello`（名前・約束事の版・PID・claude の PID）、`tool`（ツールの呼び出し）、`permissionRequest`、`sessionControlResult`
+- router → client: `welcome`、`channel`（Claude へ渡すもの）、`permission`（許可の答え）、`sessionControl`（`/model` などの依頼）、`toolResult`、`superseded`
+
+ソケットは持ち主だけが読み書きできるようにします（0600）。つなげる人は Bot として Discord に書き込めるためです。
+
+router は、まず自分だけの名前（`router.sock.<PID>-<乱数>`）で待ち受け、そのソケットを `router.sock` にハードリンクで付けます。名前がすでにあるとリンクは失敗するので、同時に起動しても名前を取れるのは 1 つだけです。前の router が落ちて残したソケットは、つないでみて誰も待ち受けていなければ消してから取ります。起動したあとも 2 秒ごとに `router.sock` が自分のソケットを指しているかを確かめ、消されたり別の router に取られたりしていたら止まります（終了コード 1）。client がつなげない router が Discord につながり続けないようにするためです。
+
+### 動かし方
+
+router は channel サーバーとは別のプロセスで、systemd のユーザーのサービスとして動かします。雛形は `scripts/discord-router.service`、起動スクリプトは `scripts/start-router.sh`（依存を入れて `channel/router.ts` を動かす）です。
+
+1. このリポジトリを、版で変わらない場所に clone しておきます（main）。プラグインの導入先（`~/.claude/plugins/cache/.../<版>/`）は版が変わるたびに場所が変わるので、router には使いません。プラグインを更新したら、clone も同じ版に `git pull` してから router を起こし直します（`systemctl --user restart discord-router`）。router と client の約束事の版が食い違うと、両方のログに出ます
+2. 雛形の `<このリポジトリのフォルダ>` を clone の絶対パスに書き換えて置き、PATH を写したファイルを作ります。systemd のユーザーのサービスは PATH が最小限なので、bun と、router が動かすもの（Bot のステータスの `claude agents`、voice の `node`、embed-command に書いたコマンド）が見つかるようにするためです
+
+   ```sh
+   mkdir -p ~/.config/systemd/user ~/.config/discord-bot
+   sed "s#<このリポジトリのフォルダ>#/path/to/claude-code-discord-bot#" scripts/discord-router.service \
+     > ~/.config/systemd/user/discord-router.service
+   printf 'PATH=%s\n' "$PATH" > ~/.config/discord-bot/router.env
+   systemctl --user daemon-reload
+   ```
+
+   置き場を既定から変えている（`DISCORD_STATE_DIR`、`DISCORD_BOT_STATE_DIR`、`DISCORD_BOT_STATUSLINE_DIR`）なら、同じ値を `router.env` にも書きます。router とセッションで置き場が違うと、受信の絞り込みやペアリングが食い違います。`DISCORD_SLASH_COMMANDS` と `DISCORD_PRESENCE_MODE` も、今までどおり `.env` ではなくこちらに書きます
+
+3. 起こし直しの決まり: `Restart=on-failure` で、間隔は 10 秒から 5 分まで延ばし（`RestartSteps`、systemd 254 から）、1 時間に 20 回を超えたら止めたままにします（`StartLimitBurst`）。起動のたびに Discord の IDENTIFY（24 時間で 1000 回まで。使い切るとトークンが無効にされる）を使うので、起こし直しが続いても使い切らないようにするためです。トークンが無い・別の router がすでに動いている、のような設定の誤りは終了コード 2 で終わり、起こし直しません（`RestartPreventExitStatus=2`）。router はソケットで待ち受けてから gateway にログインするので、2 本目の router は IDENTIFY を使わずに止まります。ソケットの名前を失って止まったとき（終了コード 1）は起こし直され、別の router が動いていれば、そこで終了コード 2 で止まります
+4. ログは `journalctl --user -u discord-router -f` で見ます。ログインしていないあいだも動かすなら `loginctl enable-linger "$USER"` を一度実行します
+
+### 切り替えの手順
+
+router と、自分でログインする常駐を同時に動かすと、同じメッセージに二重に返事をします。また router は常駐がつながるまでメッセージを預かるので、常駐を止めずに router を先に起こすと、そのあいだのメッセージを古い常駐と新しい常駐の両方が受けます。常駐を止めてから router を起こしてください。
+
+1. 上の「動かし方」の 1・2 を済ませます（まだ start しない）
+2. 常駐の claude を終えます（ターミナルで `/exit`）。会話を引き継ぐなら、先にセッション ID を控えます
+3. router を起こし、`gateway connected` が出るのを確かめます
+
+   ```sh
+   systemctl --user start discord-router
+   journalctl --user -u discord-router -n 20
+   ```
+
+4. 環境変数を付けて常駐を起こします。`start-discord.sh` は `DISCORD_ROUTER_SOCK` を claude に引き継ぐので、`/restart` で起動し直したあとも client のままです
+
+   ```sh
+   DISCORD_ROUTER_SOCK="$HOME/.claude/discord-bot/router.sock" scripts/start-discord.sh --resume <session-id>
+   ```
+
+   router のログに `default がつながった`、常駐の channel サーバーのログに `受け口（router）につながった` が出ます。常駐を自動で起こし直す仕組み（見張りのスクリプトなど）を使っているなら、そこにも `DISCORD_ROUTER_SOCK` を足します
+5. Discord で、メッセージへの返事、`/ctx`、`/model`、Bot のステータスを確かめます。よければ `systemctl --user enable discord-router` で、ログインしたときに起動するようにします
+
+### 戻し方
+
+1. 常駐の claude を終えます（ターミナルで `/exit`）。`/restart` は使いません。今の環境変数を引き継いで client のまま起動し直すためです
+2. router を止め、自動の起動も外します
+
+   ```sh
+   systemctl --user disable --now discord-router
+   ```
+
+3. 環境変数なしで常駐を起こします（シェルに `DISCORD_ROUTER_SOCK` を export しているなら、先に `unset DISCORD_ROUTER_SOCK`。tmux サーバーの環境に残った値は、`start-discord.sh` が外してから起動します）
+
+   ```sh
+   scripts/start-discord.sh --resume <session-id>
+   ```
+
+router を止めたあと、client の常駐は自分でログインしないので Discord が黙ります。router を止めたら、必ず 3 で常駐を起動し直してください。
+
 ## サーバー管理 MCP
 
 `mcp/server-admin/` は Python（FastMCP + httpx）の MCP サーバーで、Discord REST API v10 を直接呼びます。ツールは list_channels / create_channel / create_category / edit_channel / delete_channel / create_forum_thread / list_threads / close_thread / reopen_thread の 9 つです。 Claude から見たツール名は `mcp__plugin_discord-bot_server-admin__<tool>` になります。 `create_channel` の直後には `hooks/remind-channel-access.py` が「access.json に受信設定を入れる」ことを促す注意書きを注入します。 `requireMention` が `true` のままだとメンション無しの投稿が届かない、という公式プラグインの落とし穴を塞ぐためです。受信設定そのものは `/discord-bot:setup-channel` が `skills/setup-channel/scripts/register_channel.py` で入れます。書き換えるのは新しいチャンネルの `groups` のエントリだけです。自動で直すのは、`guilds`（ギルド単位の既定）が無く、トップレベルの `allowFrom` に 1 人以上いる構成だけで、`create_channel` が自動で書くエントリ（`requireMention: true` とトップレベル `allowFrom` の写し）の `requireMention` を false にします。`guilds` がある構成、トップレベルの `allowFrom` が空の構成、エントリが自動の形でない場合は、何も書かずに止まり、Claude がユーザーと access.json を見て手で決めます。channel サーバーは `groups` を `guilds` より優先し、`allowFrom` が空のエントリでは送り主を確かめないので、構成によって正しい直し方が変わるためです。書き込む直前に access.json を読み直し、途中で変わっていたら何も書かずに止めます。作成時の `allowFrom` の写しがあとの変更に追従しないことなど、受信設定のエントリの設計の見直しは #98 で扱います。
@@ -260,7 +364,7 @@ Discord の `speaking` の `end` イベントは使わない。日本語の間�
 - Bot のステータスをプログラムから読み取るには Developer Portal で Presence Intent を有効にする必要があります（設定するだけなら不要）。`scripts/discord_presence_check.py` は確認用です
 - `/compact` は対象外です。同じ仕組みで送れますが、要約中に Discord 側が無音になるので用意していません
 - 音声入力は聞き取りのみで、読み上げ（音声合成）には対応していません。返事は常にテキストです
-- `/restart` すると voice プロセスと Gateway の接続が切れ、ボイスチャンネルから外れます（Discord は Gateway セッションが切れると Bot を通話から外すため）。自動再入室はしないので、`/restart` のあとは `/voice join` を打ち直してください
+- `/restart` すると voice プロセスと Gateway の接続が切れ、ボイスチャンネルから外れます（Discord は Gateway セッションが切れると Bot を通話から外すため）。自動再入室はしないので、`/restart` のあとは `/voice join` を打ち直してください。受け口（router）を使っているときは、常駐の `/restart` では外れず、router を起こし直したときに外れます
 - 1 発話あたり約 2.5 秒の遅延があります（whisper-server が発話を受け取ってから文字になるまで）。喋り終えてから 2〜3 秒後に文字になる感覚です
 - Discord の音声受信（`@discordjs/voice` でのボイスチャンネル参加・受信）は公式にサポートされた領域ではありません。Discord 側の仕様変更で壊れる可能性があります
 - 入室が間欠的に `Ready` に到達しないことがあります。`voice.json` の `voice.readyTimeoutS`（既定 8 秒）で 1 回だけ自動的に接続をやり直しますが（合計最大 16 秒。#73）、それでも失敗したらもう一度 `/voice join` を打ってください

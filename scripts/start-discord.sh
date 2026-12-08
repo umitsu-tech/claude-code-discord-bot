@@ -10,6 +10,8 @@
 #             DISCORD_STATE_DIR / DISCORD_BOT_STATE_DIR / DISCORD_GUILD_ID / DISCORD_TMUX_SESSION は claude にそのまま引き継がれる
 #             （別 Bot を並行して動かすときはこれらを組で変える。README「複数インスタンスで動かす」。
 #              DISCORD_TMUX_SESSION も渡すのは、/restart の補助スクリプトが同じ tmux セッションへ起動し直すため）
+#             DISCORD_ROUTER_SOCK があれば、channel サーバーは受け口（router）の client として動く（自分では gateway にログインしない）。
+#             これも claude に引き継ぐので、/restart で起動し直したあとも client のまま
 #   対象の tmux セッション内で --channels 付き claude がすでに動いていれば起動しない（二重に立つと Discord へ二重返信するため）。
 #   別の tmux セッションで動いている claude は別インスタンスとみなして無視する
 set -u
@@ -24,16 +26,20 @@ MODE="${DISCORD_BOT_CHANNEL_MODE:-fork}"
 # tmux の new-session / new-window で起動するコマンドは、呼び出し元のシェルではなく tmux サーバーの環境を引き継ぐ。
 # 複数インスタンス用に export した DISCORD_* が claude に届くよう、コマンド文字列の頭に NAME=value の形で付けて渡す
 ENV_PREFIX=""
-for name in DISCORD_STATE_DIR DISCORD_BOT_STATE_DIR DISCORD_GUILD_ID DISCORD_BOT_STATUSLINE_DIR DISCORD_TMUX_SESSION; do
+for name in DISCORD_STATE_DIR DISCORD_BOT_STATE_DIR DISCORD_GUILD_ID DISCORD_BOT_STATUSLINE_DIR DISCORD_TMUX_SESSION DISCORD_ROUTER_SOCK DISCORD_ROUTER_CLIENT; do
   if [ -n "${!name:-}" ]; then
     ENV_PREFIX="${ENV_PREFIX}${name}=$(printf '%q' "${!name}") "
   fi
 done
+# router の client として起動するかは、呼び出し元の環境だけで決める。tmux サーバーの環境に前の DISCORD_ROUTER_* が
+# 残っていると、呼び出し元で外しても client のまま起動して router をやめられないので、いったん外してから上で付け直す
+ENV_UNSET="-u DISCORD_ROUTER_SOCK -u DISCORD_ROUTER_CLIENT"
 # 置き場を指定して起動するときは、その置き場の .env をトークンの唯一の出どころにする。channel サーバーは環境変数の
 # DISCORD_BOT_TOKEN を .env より優先するので、tmux サーバーの環境などに別インスタンスのトークンが残っていると乗っ取られる
 if [ -n "${DISCORD_STATE_DIR:-}" ]; then
-  ENV_PREFIX="env -u DISCORD_BOT_TOKEN ${ENV_PREFIX}"
+  ENV_UNSET="${ENV_UNSET} -u DISCORD_BOT_TOKEN"
 fi
+ENV_PREFIX="env ${ENV_UNSET} ${ENV_PREFIX}"
 if [ "${MODE}" = "fork" ]; then
   # 管理者設定 allowedChannelPlugins で承認済みの前提。--channels で普通に渡す
   CLAUDE_CMD="${ENV_PREFIX}claude --channels plugin:discord-bot@ryuki-plugins $*"
