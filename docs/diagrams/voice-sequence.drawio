@@ -1,13 +1,13 @@
 <mxfile host="drawio-cli">
     <diagram name="voice-sequence" id="voiceseq">
-        <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" page="1" pageWidth="1600" pageHeight="2350">
+        <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" page="1" pageWidth="1600" pageHeight="2420">
             <root>
                 <mxCell id="0"/>
                 <mxCell id="1" parent="0"/>
                 <mxCell id="lane1" value="ユーザー / Discord" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#999999;dashed=1;verticalAlign=top;fontStyle=1;fontSize=17;" vertex="1" parent="1">
                     <mxGeometry x="40" y="40" width="280" height="2240" as="geometry"/>
                 </mxCell>
-                <mxCell id="lane2" value="channel サーバー（Bun）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#999999;dashed=1;verticalAlign=top;fontStyle=1;fontSize=17;" vertex="1" parent="1">
+                <mxCell id="lane2" value="受け口 router（Bun）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#999999;dashed=1;verticalAlign=top;fontStyle=1;fontSize=17;" vertex="1" parent="1">
                     <mxGeometry x="340" y="40" width="280" height="2240" as="geometry"/>
                 </mxCell>
                 <mxCell id="lane3" value="voice プロセス（Node）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#999999;dashed=1;verticalAlign=top;fontStyle=1;fontSize=17;" vertex="1" parent="1">
@@ -23,25 +23,25 @@
                 <mxCell id="s1" value="1. ユーザーが VC に入った状態で&lt;br&gt;/voice join を送る" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="60" y="80" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s2" value="2. channel: allowFrom を確認し&lt;br&gt;voice-control.join() で&lt;br&gt;join を送る（ソケット）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s2" value="2. router: allowFrom を確認し&lt;br&gt;voice-control.join() で&lt;br&gt;join を送る（ソケット）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="185" width="240" height="88" as="geometry"/>
                 </mxCell>
                 <mxCell id="s3" value="3. voice: joinVoiceChannel() を呼ぶ&lt;br&gt;adapterCreator が&lt;br&gt;sendPayload（op 4）を返す" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="660" y="290" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s4" value="4. channel: sendPayload を&lt;br&gt;該当ギルドの shard から&lt;br&gt;Discord へ送信する" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s4" value="4. router: sendPayload を&lt;br&gt;該当ギルドの shard から&lt;br&gt;Discord へ送信する" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="395" width="240" height="88" as="geometry"/>
                 </mxCell>
                 <mxCell id="s5" value="5. Discord: VOICE_STATE_UPDATE /&lt;br&gt;VOICE_SERVER_UPDATE を&lt;br&gt;Gateway で返す" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="60" y="500" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s6" value="6. channel: 2 つのイベントを&lt;br&gt;voice へ中継する&lt;br&gt;（gateway メッセージ）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s6" value="6. router: 2 つのイベントを&lt;br&gt;voice へ中継する&lt;br&gt;（gateway メッセージ）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="605" width="240" height="88" as="geometry"/>
                 </mxCell>
                 <mxCell id="s7" value="7. voice: Ready に到達&lt;br&gt;VAD（receiver）を起動し&lt;br&gt;joined を返す" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="660" y="710" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s8" value="8. channel: 本人にだけ&lt;br&gt;「〇〇に入りました」と返す&lt;br&gt;（ephemeral）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s8" value="8. router: 本人にだけ&lt;br&gt;「〇〇に入りました」と返す&lt;br&gt;（ephemeral）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="815" width="240" height="88" as="geometry"/>
                 </mxCell>
                 <mxCell id="s9" value="9. ユーザーが VC で発話する" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
@@ -56,31 +56,31 @@
                 <mxCell id="s12" value="12. whisper-server:&lt;br&gt;文字起こしした text を返す" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#999999;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="960" y="1235" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s13" value="13. voice: transcript を&lt;br&gt;channel へ送る（ソケット）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s13" value="13. voice: transcript を&lt;br&gt;router へ送る（ソケット）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="660" y="1340" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s14" value="14. channel:&lt;br&gt;notifications/claude/channel&lt;br&gt;として渡す（meta.via: voice）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s14" value="14. router: router.sock で&lt;br&gt;常駐の channel サーバーへ渡す&lt;br&gt;→ Claude へ channel 通知&lt;br&gt;（meta.via: voice）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="1445" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="secho" value="15. channel: 🎤 文字起こしを&lt;br&gt;VC のテキストチャットへ&lt;br&gt;投稿する（#74、voiceEcho）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="secho" value="15. router: 文字起こしを&lt;br&gt;マイクの絵文字付きで VC の&lt;br&gt;テキストチャットへ投稿する&lt;br&gt;（#74、voiceEcho）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="1550" width="240" height="88" as="geometry"/>
                 </mxCell>
                 <mxCell id="s15" value="16. Claude Code:&lt;br&gt;文字起こしを受け取り&lt;br&gt;reply ツールを呼ぶ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D79B00;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="1260" y="1655" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s16" value="17. channel: reply を&lt;br&gt;VC のテキストチャットに&lt;br&gt;投稿する" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s16" value="17. router: channel サーバーから&lt;br&gt;届いた reply を VC の&lt;br&gt;テキストチャットに投稿する" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="1760" width="240" height="88" as="geometry"/>
                 </mxCell>
                 <mxCell id="s17" value="18. ユーザーが&lt;br&gt;/voice leave を送る" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="60" y="1865" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s18" value="19. channel:&lt;br&gt;voice-control.leave() で&lt;br&gt;leave を送る（ソケット）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s18" value="19. router:&lt;br&gt;voice-control.leave() で&lt;br&gt;leave を送る（ソケット）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="1970" width="240" height="88" as="geometry"/>
                 </mxCell>
                 <mxCell id="s19" value="20. voice: 接続を破棄し&lt;br&gt;VAD（receiver）を止めて&lt;br&gt;left を返す" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="660" y="2075" width="240" height="88" as="geometry"/>
                 </mxCell>
-                <mxCell id="s20" value="21. channel: 本人にだけ&lt;br&gt;「退室しました」と返す&lt;br&gt;（ephemeral）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
+                <mxCell id="s20" value="21. router: 本人にだけ&lt;br&gt;「退室しました」と返す&lt;br&gt;（ephemeral）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;align=left;spacingLeft=10;" vertex="1" parent="1">
                     <mxGeometry x="360" y="2180" width="240" height="88" as="geometry"/>
                 </mxCell>
 
@@ -104,6 +104,10 @@
                 <mxCell id="c17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=14;endArrow=block;endFill=1;strokeWidth=1.5;labelBackgroundColor=none;" edge="1" parent="1" source="s17" target="s18"><mxGeometry relative="1" as="geometry"/></mxCell>
                 <mxCell id="c18" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=14;endArrow=block;endFill=1;strokeWidth=1.5;labelBackgroundColor=none;" edge="1" parent="1" source="s18" target="s19"><mxGeometry relative="1" as="geometry"/></mxCell>
                 <mxCell id="c19" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=14;endArrow=block;endFill=1;strokeWidth=1.5;labelBackgroundColor=none;" edge="1" parent="1" source="s19" target="s20"><mxGeometry relative="1" as="geometry"/></mxCell>
+                <mxCell id="lg1" value="受け口 router" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=13;" vertex="1" parent="1"><mxGeometry x="40" y="2300" width="130" height="30" as="geometry"/></mxCell>
+                <mxCell id="lg2" value="voice プロセス" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=13;" vertex="1" parent="1"><mxGeometry x="180" y="2300" width="130" height="30" as="geometry"/></mxCell>
+                <mxCell id="lg3" value="Claude Code" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D79B00;fontSize=13;" vertex="1" parent="1"><mxGeometry x="320" y="2300" width="130" height="30" as="geometry"/></mxCell>
+                <mxCell id="note" value="環境変数 DISCORD_ROUTER_SOCK なし（各セッションが直接 Discord につなぐ形）では、紫の router の仕事は常駐セッションの&lt;br&gt;channel サーバーがする。14 は router.sock を通らずにそのまま Claude へ渡し、17 の reply も channel サーバーが自分で投稿する" style="text;html=1;whiteSpace=wrap;fontSize=13;align=left;verticalAlign=top;fontColor=#333333;" vertex="1" parent="1"><mxGeometry x="40" y="2340" width="1480" height="50" as="geometry"/></mxCell>
             </root>
         </mxGraphModel>
     </diagram>
