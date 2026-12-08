@@ -2,6 +2,10 @@
 
 版ごとの変更点をまとめる。1 件 1〜2 行、Issue と PR の番号つき。詳しい経緯は [archive/migration-plan.md](archive/migration-plan.md) を参照。
 
+## v0.12.0（2026-12-07）
+
+- #110 server-admin の `edit_channel` に `category_id` を追加し、チャンネルのカテゴリ（親）を移せるようにした。空文字ならカテゴリから外し、省略したときは変えない。権限をカテゴリに合わせる指定（`lock_permissions`）は Modify Channel に無いので出していない
+
 ## v0.11.0（2026-11-19）
 
 - #105 Bot のステータスに、同じマシンで作業中のバックグラウンドのセッションの数（`作業 N`）を出せるようにした。`DISCORD_PRESENCE_AGENTS=on` のとき、更新のたびに `claude agents --json` を非同期で動かし、`kind: background` で `state` が `working` か `blocked` のものを数える。0 件や取得の失敗では何も足さない。既定は off。設定は `.env` に書いても効く

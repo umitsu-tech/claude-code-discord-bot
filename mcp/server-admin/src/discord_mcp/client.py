@@ -42,12 +42,16 @@ class DiscordClient:
         await self._request("DELETE", f"/channels/{channel_id}")
 
     async def edit_channel(self, channel_id: str, name: str | None = None,
-                           topic: str | None = None) -> dict[str, Any]:
+                           topic: str | None = None,
+                           category_id: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if name is not None:
             payload["name"] = name
         if topic is not None:
             payload["topic"] = topic
+        if category_id is not None:
+            # 空文字はカテゴリから外す指定。Discord の API では parent_id を null にする
+            payload["parent_id"] = category_id or None
         return await self._request("PATCH", f"/channels/{channel_id}", json=payload)
 
     async def create_forum_thread(self, channel_id: str, name: str,

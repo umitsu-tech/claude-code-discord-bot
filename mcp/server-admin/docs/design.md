@@ -166,5 +166,7 @@ Discord API にはレート制限がある。httpx で直接呼び出すため�
 - トークンとギルド ID は、プロジェクト直下の `.env` ではなく公式 Discord プラグインと共有する
   `${DISCORD_STATE_DIR:-~/.claude/channels/discord}/.env` から読みます。`DISCORD_GUILD_ID` が無いときは
   Bot が参加しているサーバーを問い合わせて自動で決めます
+- `edit_channel` は名前とトピックに加えて、`category_id` でカテゴリ（親）を移せます。空文字ならカテゴリから外し、
+  省略したときは変えません（#110）
 - レート制限は 429 を受けたときのリトライだけ実装しています。`X-RateLimit-Remaining` を見た先読みの待機は入れていません
 - 「8. 開発ステップ」は完了済みです。プラグイン化の経緯はリポジトリ直下の `docs/archive/migration-plan.md` にあります
