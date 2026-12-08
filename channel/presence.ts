@@ -204,16 +204,26 @@ function activityFor(line1: string, line2: string) {
   return { name: line1, type: types[MODE] ?? ActivityType.Playing, state: line2 || undefined }
 }
 
-export function startPresence(client: Client): void {
-  const claudePid = findClaudePid()
+/**
+ * getClaudePid を渡したとき（受け口 router）は、更新のたびにそれで PID を引く。null なら常駐の claude が
+ * つながっていないので「セッションなし」を出す（ほかのセッションのダンプは拾わない）。
+ * 渡さないときは、親をたどって起動時に 1 回だけ PID を探す
+ */
+export function startPresence(client: Client, getClaudePid?: () => number | null): void {
+  const ownPid = getClaudePid ? null : findClaudePid()
   const agentsOn = agentsEnabled()
-  log(`claude pid=${claudePid ?? 'unknown'} mode=${MODE} interval=${INTERVAL_MS / 1000}s agents=${agentsOn ? 'on' : 'off'}`)
+  log(`claude pid=${getClaudePid ? 'router の常駐の client から' : ownPid ?? 'unknown'} mode=${MODE} interval=${INTERVAL_MS / 1000}s agents=${agentsOn ? 'on' : 'off'}`)
   let last = ''
   let agents: number | null = null
   let fetchingAgents = false
+  const currentDump = (): Dump | null => {
+    if (!getClaudePid) return pickSession(ownPid)
+    const pid = getClaudePid()
+    return pid === null ? null : pickSession(pid)
+  }
   const render = (): void => {
     try {
-      const { status, line1, line2 } = buildPresence(pickSession(claudePid), agents)
+      const { status, line1, line2 } = buildPresence(currentDump(), agents)
       const key = `${status}|${line1}|${line2}`
       if (key === last) return
       client.user?.setPresence({ status, activities: [activityFor(line1, line2)] })

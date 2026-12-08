@@ -83,13 +83,17 @@ Claude Code の channel 機能（`claude --channels ...`）で Discord のメッ
 
 1 つの Bot を複数のサーバーに招待する構成は勧めません。server-admin MCP は `DISCORD_GUILD_ID` が無いと参加サーバーを自動検出しますが、複数に参加していると起動を止めるためです。サーバーごとに Bot を分けてください。
 
+## 受け口（router）で動かす
+
+Discord の gateway の接続を 1 つの受け口（router）に持たせ、各セッションの channel サーバーはローカルの Unix ソケットで router につなぐ形でも動かせます（スレッドごとに担当のセッションを付けるための土台で、今は常駐の 1 本だけをつなぎます）。router は systemd のユーザーのサービスとして動かし、セッションは環境変数 `DISCORD_ROUTER_SOCK` を付けて起動します。環境変数を付けなければ、今までどおり各セッションが自分でログインします。雛形・切り替えの手順・戻し方は [docs/how-it-works.md](docs/how-it-works.md) の「受け口（router）」にあります。
+
 ## コマンドを動かすスラッシュコマンド（embed-command）の注意
 
-`action: "embed-command"` のスラッシュコマンドは、channel サーバーを動かしているユーザーの権限で、手元のコマンドを実行します。書き方は [docs/how-it-works.md](docs/how-it-works.md) の「コマンドの出力を Embed で返す（embed-command）」にあります。
+`action: "embed-command"` のスラッシュコマンドは、channel サーバー（受け口の router を使うときは router）を動かしているユーザーの権限で、手元のコマンドを実行します。書き方は [docs/how-it-works.md](docs/how-it-works.md) の「コマンドの出力を Embed で返す（embed-command）」にあります。
 
 - 動かすコマンドは、手元の `~/.claude/discord-bot/commands.json` にしか書けません。Discord から選べるのは定義済みのコマンド名だけで、コマンドや引数を Discord から渡すことはできません（スラッシュコマンドの `options` もコマンドには渡しません）
 - 打てるのは、ほかのスラッシュコマンドと同じく `access.json` の `allowFrom` に載っている利用者だけです。打てる場所も、受信設定のあるチャンネルか DM に限ります
-- コマンドはシェルを通さずに引数の配列のまま実行します。環境変数は channel サーバーのものを引き継ぎますが、Bot トークン（`DISCORD_BOT_TOKEN`）は渡しません
+- コマンドはシェルを通さずに引数の配列のまま実行します。環境変数は channel サーバー（router を使うときは router）のものを引き継ぎますが、Bot トークン（`DISCORD_BOT_TOKEN`）は渡しません
 - 出力はそのまま Discord に出ます。既定ではチャンネルの全員に見えるので、秘密の情報を出すコマンドは登録しないでください
 
 ## ドキュメント
@@ -97,7 +101,7 @@ Claude Code の channel 機能（`claude --channels ...`）で Discord のメッ
 | ファイル | 区分 | 内容 |
 | --- | --- | --- |
 | [docs/usage.md](docs/usage.md) | 説明 | Discord での使い方と返事の例 |
-| [docs/how-it-works.md](docs/how-it-works.md) | 説明 | /clear・/model・/restart・音声の流れ、サーバー管理 MCP、制約 |
+| [docs/how-it-works.md](docs/how-it-works.md) | 説明 | /clear・/model・/restart・音声の流れ、受け口（router）、サーバー管理 MCP、制約 |
 | [docs/background.md](docs/background.md) | 説明 | 背景と考え方、関連記事 |
 | [docs/development.md](docs/development.md) | 手順 | 更新のしかた、ディレクトリ構成、voice の導入・動作確認 |
 | [docs/verify/voice.md](docs/verify/voice.md) | 手順 | 音声機能の通し検証手順 |

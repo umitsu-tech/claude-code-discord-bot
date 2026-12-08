@@ -1,0 +1,35 @@
+# discord-router.service — 受け口（router）を systemd のユーザーのサービスとして動かす雛形（discord-bot プラグイン同梱）
+#
+# 入れ方と切り替え・戻し方は docs/how-it-works.md の「受け口（router）」を参照。
+# <このリポジトリのフォルダ> を、scripts/start-router.sh があるフォルダの絶対パスに書き換えてから
+# ~/.config/systemd/user/discord-router.service に置く。プラグインの導入先（~/.claude/plugins/cache/...）は
+# 版が変わるたびに場所が変わるので使わず、版で変わらない場所に置いたこのリポジトリの clone を指す。
+
+[Unit]
+Description=discord-bot router (one Discord gateway connection shared by the channel sessions)
+After=network-online.target
+Wants=network-online.target
+# 起こし直しは 1 時間に 20 回まで。超えたら止まったままにする（failed になる）。
+# 下の RestartSteps で間隔が延びるので、ふつうの不調（ネットワークが落ちているなど）ではここに届かない。
+# 起動のたびに Discord の IDENTIFY（24 時間で 1000 回まで。使い切るとトークンが無効にされる）を使うので、その歯止め
+StartLimitIntervalSec=1h
+StartLimitBurst=20
+
+[Service]
+Type=simple
+ExecStart=/bin/sh <このリポジトリのフォルダ>/scripts/start-router.sh
+# systemd のユーザーのサービスは PATH が最小限。bun と、router が動かすもの（Bot のステータスの claude、
+# voice の node、embed-command に書いたコマンド）が見つかるよう、シェルの PATH を写したファイルを読む。
+# 置き場を既定から変えているなら、同じファイルに DISCORD_STATE_DIR などをセッションの側と同じ値で書く
+EnvironmentFile=%h/.config/discord-bot/router.env
+# 落ちたら起こし直す。間隔は 10 秒から始めて 5 回で 5 分まで延ばす（RestartSteps は systemd 254 から。
+# それより古いと 10 秒おきのままになり、上の StartLimitBurst で止まる）
+Restart=on-failure
+RestartSec=10s
+RestartSteps=5
+RestartMaxDelaySec=5min
+# 終了コード 2 は設定の誤り（トークンが無い、別の router が動いている）。起こし直しても直らないので止めたままにする
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=default.target

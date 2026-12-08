@@ -3,7 +3,8 @@
  * 受信の絞り込み（access.json）、ペアリング、ツールの中身（reply・fetch_messages など）、
  * 許可の確認のボタン、スラッシュコマンドの登録と受け付け、Bot のステータス、ボイスの中継を持つ。
  * Claude（MCP）には触らない。Claude へ渡す口と /model・/effort・/restart の実行は、
- * startGateway() に渡す hooks を通す。
+ * startGateway() に渡す hooks を通す。hooks を用意するのは、自分でログインする channel サーバー（server.ts）と、
+ * 受け口の router（router.ts。各セッションの channel サーバーへソケットで振り分ける）のどちらか。
  *
  * server.ts から切り出したもの。元は anthropics/claude-plugins-official の external_plugins/discord
  * (version 0.0.4, Copyright (c) Anthropic, Apache License 2.0。./LICENSE を参照)。
@@ -55,6 +56,8 @@ export type GatewayHooks = {
   sessionControl(req: SessionControlRequest): Promise<ControlResult>
   /** gateway につながったあとに 1 回呼ぶ */
   onReady?(): void
+  /** Bot のステータスに使う Claude Code の PID（router のとき）。無ければ親をたどって探す */
+  claudePid?(): number | null
 }
 
 // Permission-reply spec from anthropics/claude-cli-internal
@@ -540,9 +543,9 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (!hooks.permissionVerdict(request_id, behavior as PermissionBehavior)) {
-    // 確認を出したセッションがつながっていない。ボタンは残して、本人にだけ伝える
+    // 確認を出したセッションがつながっていないか、router が起動し直して届け先を忘れた。ボタンは残して、本人にだけ伝える
     await interaction
-      .reply({ content: 'この確認を出したセッションがつながっていないので、答えを届けられなかったよ。ターミナルで答えてね。', flags: MessageFlags.Ephemeral })
+      .reply({ content: 'この確認を出したセッションに答えを届けられなかったよ（つながっていないか、受け口が起動し直して届け先が分からない）。ターミナルで答えてね。', flags: MessageFlags.Ephemeral })
       .catch(() => {})
     return
   }
@@ -776,7 +779,7 @@ export function startGateway(token: string, h: GatewayHooks): void {
 
   client.once('clientReady', c => {
     process.stderr.write(`discord channel: gateway connected as ${c.user.tag}\n`)
-    startPresence(c)
+    startPresence(c, hooks.claudePid)
     void registerSlashCommands(c).then(defs => { slashCommands = defs })
     // Discord からの /restart で起動し直された場合、依頼元のチャンネルへ完了を伝える（direct のとき）
     hooks.onReady?.()
