@@ -467,7 +467,9 @@ async function clearStaleSocket(path: string): Promise<void> {
         return
       }
       try {
-        // 確かめているあいだに別の router が名前を取っていたら、それは消さない（呼び出し側がもう一度確かめる）
+        // 確かめているあいだに別の router が名前を取っていたら、たいていはここで気づいて消さない（呼び出し側がもう一度確かめる）。
+        // lstat と unlink のすきまに取られたときだけは消してしまうが、そのときは相手の名前の見張り（checkOwnership）が
+        // 気づいて止まるので、待ち受けが 2 つになるのは長くても見張りの間隔のあいだだけ
         if (lstatSync(path).ino === ino) unlinkSync(path)
         resolve()
       } catch (unlinkErr) {
