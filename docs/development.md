@@ -11,7 +11,7 @@ claude plugin update discord-bot@ryuki-plugins --scope project
 
 そのあと、動いている Discord セッションで `/reload-plugins` を打つとスキルとフックが入れ替わります。ただし MCP サーバー（channel サーバーと server-admin）は、`.mcp.json` の設定が変わらない限り `/reload-plugins` では再起動されません。`channel/` や `mcp/` のコードを変えたときや、`~/.claude/discord-bot/commands.json` にコマンドを足したときは、セッションを再起動してください（`scripts/start-discord.sh --resume <session-id>` で会話は引き継げます。 Discord からなら `/restart`、会話ごと引き継ぐなら `/restart resume:yes` でも同じことができます）。ローカルディレクトリ由来のプラグインはスキル本文を元ディレクトリから直接読んでいるようなので（`${CLAUDE_SKILL_DIR}` が元のパスを指す）、`/reload-plugins` だけで反映されることも多いです。
 
-channel サーバーの元になった公式プラグインは `discord@claude-plugins-official` の 0.0.4 です。上流に変更があったら `channel/server.ts` に取り込みます（差分の要点はファイル先頭のコメントに書いてあります）。
+channel サーバーの元になった公式プラグインは `discord@claude-plugins-official` の 0.0.4 です。上流に変更があったら `channel/` に取り込みます。上流の `server.ts` 1 本を、このリポジトリでは `access.ts`・`gateway.ts`・`mcp.ts`・`server.ts` に分けてあります（差分の要点は `server.ts` の先頭のコメントに書いてあります）。
 
 ## テストと型の検査
 
@@ -29,7 +29,10 @@ cd channel && bun test
 .claude-plugin/plugin.json          マニフェスト
 .mcp.json                           MCP サーバーの登録（discord = channel サーバー、server-admin = サーバー管理）
 channel/                            Discord channel サーバー（公式プラグインのフォーク、Apache-2.0）
-  server.ts                         送受信・アクセス制御・権限中継（上流 0.0.4 + 改変）
+  server.ts                         入口。gateway.ts と mcp.ts をつなぐだけ（上流 0.0.4 + 改変。改変の要点は先頭のコメント）
+  gateway.ts                        Discord の側。gateway の接続、受信の絞り込み、ツールの中身、許可のボタン、スラッシュコマンドの受け付け
+  mcp.ts                            MCP の側。ツールの一覧と説明、ツールの呼び出しと permission_request の受け口、Claude への通知
+  access.ts                         置き場の .env と access.json の読み書き
   presence.ts                       Bot ステータスへの使用量表示
   commands.ts / commands.json       スラッシュコマンドの登録と、スキル呼び出しへの変換
   session-control.ts                /model・/effort・/restart をサーバー側で処理（ペイン特定・send-keys・監視・完了通知）

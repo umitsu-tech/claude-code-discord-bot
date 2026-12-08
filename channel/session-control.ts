@@ -19,11 +19,13 @@
  *   DISCORD_BOT_STATE_DIR       状態ファイルの置き場（既定 ~/.claude/discord-bot）
  *   DISCORD_BOT_CHANNEL_MODE    起動し直すときの channel モード（既定 fork）
  */
-import type { Client } from 'discord.js'
 import { existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { findClaudePid, pickSession, type Dump } from './presence'
+
+/** Discord のチャンネルへ 1 通投稿する。送れなければ投げる（gateway を持つ側が用意する） */
+export type PostFn = (chatId: string, text: string) => Promise<void>
 
 /** /model の引数に使えるエイリアス。これ以外は claude- で始まる完全なモデル ID だけ受ける */
 export const MODEL_ALIASES = ['best', 'fable', 'opus', 'sonnet', 'haiku', 'sonnet[1m]', 'opus[1m]', 'opusplan']
@@ -44,8 +46,12 @@ const SEND_KEYS_DELAY_MS = 300
 
 export type SettingKind = 'model' | 'effort'
 export type PaneInfo = { paneId: string; paneName: string; tty: string }
-/** 呼び出し側（server.ts）はこれを見て ephemeral か通常メッセージかを決める */
+/** 呼び出し側（gateway.ts）はこれを見て ephemeral か通常メッセージかを決める */
 export type ControlResult = { ok: boolean; message: string }
+/** /model・/effort・/restart の依頼。claude のペインを探して打ち込むのは、claude の子プロセスの側でしかできない */
+export type SessionControlRequest =
+  | { action: 'model' | 'effort'; value: string; chatId: string }
+  | { action: 'restart'; resume: boolean; chatId: string }
 
 export function log(msg: string): void {
   process.stderr.write(`discord channel: session-control: ${msg}\n`)
@@ -124,18 +130,16 @@ export function buildNotifyMessage(kind: SettingKind, value: string, now: Dump):
   return kind === 'model' ? `モデルを ${disp} に切り替えたよ（effort ${level}）` : `effort を ${level} に切り替えたよ（${disp}）`
 }
 
-async function postToChannel(client: Client, chatId: string, text: string): Promise<void> {
+async function postToChannel(post: PostFn, chatId: string, text: string): Promise<void> {
   try {
-    const ch = await client.channels.fetch(chatId)
-    if (!ch || !ch.isTextBased() || !('send' in ch)) throw new Error('channel is not sendable')
-    await ch.send(text)
+    await post(chatId, text)
   } catch (e) {
     log(`failed to post to ${chatId}: ${e}`)
   }
 }
 
 /** 送信後、ダンプが更新されて値が変わるのを最大 90 秒待つ。見つけたら投稿、駄目ならログだけ */
-function watchChange(kind: SettingKind, value: string, chatId: string, client: Client, claudePid: number, before: Dump | null, sentAt: number): void {
+function watchChange(kind: SettingKind, value: string, chatId: string, post: PostFn, claudePid: number, before: Dump | null, sentAt: number): void {
   const deadline = Date.now() + WATCH_TIMEOUT_MS
   const timer = setInterval(() => {
     let now: Dump | null = null
@@ -148,7 +152,7 @@ function watchChange(kind: SettingKind, value: string, chatId: string, client: C
       clearInterval(timer)
       const message = buildNotifyMessage(kind, value, now)
       log(`detected: ${kind}=${value} -> ${message}`)
-      void postToChannel(client, chatId, message)
+      void postToChannel(post, chatId, message)
       return
     }
     if (Date.now() >= deadline) {
@@ -161,7 +165,7 @@ function watchChange(kind: SettingKind, value: string, chatId: string, client: C
 }
 
 /** /model と /effort の本体。検証 → ペイン特定 → 送信 → 受付メッセージを返し、裏で切り替わりを監視する */
-export async function switchSetting(kind: SettingKind, value: string, chatId: string, client: Client): Promise<ControlResult> {
+export async function switchSetting(kind: SettingKind, value: string, chatId: string, post: PostFn): Promise<ControlResult> {
   const invalid = validateValue(kind, value)
   if (invalid) return { ok: false, message: invalid }
   const v = value.trim()
@@ -176,7 +180,7 @@ export async function switchSetting(kind: SettingKind, value: string, chatId: st
   await sendSlashCommand(pane.paneId, `/${kind} ${v}`)
   log(`sent /${kind} ${v} to ${pane.paneId} (${pane.paneName}, pid ${pid})`)
 
-  watchChange(kind, v, chatId, client, pid, before, sentAt)
+  watchChange(kind, v, chatId, post, pid, before, sentAt)
 
   const head = `/${kind} ${v} を送ったよ（今は ${fmtCurrent(before)}）。次のメッセージから切り替わるよ。`
   let tail = ''
@@ -221,8 +225,7 @@ function spawnRestartHelper(env: Record<string, string>): string | null {
 }
 
 /** /restart の本体。ペインを特定して補助スクリプトを切り離し、少し待ってから /exit を送る */
-export function restartSession(resume: boolean, chatId: string, client: Client): ControlResult {
-  void client // 完了通知は起動し直したあとのサーバーが投稿するので、ここでは使わない
+export function restartSession(resume: boolean, chatId: string): ControlResult {
   const pid = findClaudePid()
   if (!pid) return { ok: false, message: 'claude 本体のプロセスを特定できなかったよ。ターミナルで確認してね。' }
   const pane = findClaudePane(pid)
@@ -267,7 +270,7 @@ export function buildRestartDoneMessage(marker: Record<string, unknown>): string
 }
 
 /** 起動時に呼ぶ。補助スクリプトが置いたマーカーがあれば依頼元へ完了通知を投稿して消す */
-export async function notifyRestartDone(client: Client): Promise<void> {
+export async function notifyRestartDone(post: PostFn): Promise<void> {
   if (!existsSync(RESTART_DONE_FILE)) return
   let marker: Record<string, unknown> = {}
   try {
@@ -288,5 +291,5 @@ export async function notifyRestartDone(client: Client): Promise<void> {
   }
   const message = buildRestartDoneMessage(marker)
   log(`restart done -> ${chatId}: ${message}`)
-  await postToChannel(client, chatId, message)
+  await postToChannel(post, chatId, message)
 }
