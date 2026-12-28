@@ -61,6 +61,25 @@ export function findClaudePid(): number | null {
   return null
 }
 
+/** --channels（複数渡せる）か --dangerously-load-development-channels に、このプラグインが入っているか */
+const CHANNEL_ARG_RE =
+  /(?:^|\s)--(?:channels|dangerously-load-development-channels)(?:=|\s+)(?:(?:plugin|server):\S+\s+)*plugin:discord-bot(?:@|\s|$)/
+
+/** claude の起動の引数から、このプラグインを channel にしたセッションかを見分ける */
+export function isChannelCommand(command: string): boolean {
+  return CHANNEL_ARG_RE.test(command)
+}
+
+/**
+ * この channel サーバーを起こした claude が、このプラグインを channel にしたセッションか。
+ * claude や引数を調べられないときは true（調べ方の都合で、本物の channel のセッションを外さないため）
+ */
+export function isChannelSession(claudePid: number | null): boolean {
+  if (claudePid === null) return true
+  const command = Bun.spawnSync(['ps', '-ww', '-o', 'args=', '-p', String(claudePid)]).stdout.toString().trim()
+  return command === '' || isChannelCommand(command)
+}
+
 function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
