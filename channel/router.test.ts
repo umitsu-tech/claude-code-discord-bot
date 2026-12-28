@@ -331,10 +331,15 @@ describe('server.ts as a router client', () => {
     const { dir, sockPath, calls } = await startHub()
     const session = connect(sockPath)
     await waitFor(() => session.link.isConnected())
-    const other = await startServer(dir, sockPath, ['agents', '--json'])
-    const result = await other.callTool({ name: 'reply', arguments: { chat_id: 'c1', text: 'yo' } })
-    expect(result.isError).toBe(true)
-    expect(JSON.stringify(result.content)).toContain('--channels')
+    const others = [['agents', '--json']]
+    // 引数の区切りが分かるのは /proc のある Linux だけ
+    if (existsSync('/proc/self/cmdline')) others.push(['-p', 'explain claude --channels plugin:discord-bot@test'])
+    for (const args of others) {
+      const other = await startServer(dir, sockPath, args)
+      const result = await other.callTool({ name: 'reply', arguments: { chat_id: 'c1', text: 'yo' } })
+      expect(result.isError).toBe(true)
+      expect(JSON.stringify(result.content)).toContain('--channels')
+    }
     expect(calls).toHaveLength(0)
     expect(session.link.isSuperseded()).toBe(false)
     expect(session.link.isConnected()).toBe(true)
