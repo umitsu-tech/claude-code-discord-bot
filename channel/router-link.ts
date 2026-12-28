@@ -42,7 +42,7 @@ export type LinkOptions = {
 
 type PendingTool = { name: string; resolve: (r: ToolResult) => void; timer: ReturnType<typeof setTimeout> }
 
-function toolError(name: string, msg: string): ToolResult {
+export function toolError(name: string, msg: string): ToolResult {
   return { content: [{ type: 'text', text: `${name} failed: ${msg}` }], isError: true }
 }
 

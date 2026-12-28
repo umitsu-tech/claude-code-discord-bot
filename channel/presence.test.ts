@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { agentsEnabled, buildPresence, countWorkingAgents, type Dump } from './presence'
+import { agentsEnabled, buildPresence, countWorkingAgents, hasChannelArg, isChannelSession, type Dump } from './presence'
 
 describe('countWorkingAgents', () => {
   test('counts background sessions that are working or blocked', () => {
@@ -23,6 +23,46 @@ describe('countWorkingAgents', () => {
 
   test('ignores entries that are not objects', () => {
     expect(countWorkingAgents([null, 'background', 3, { kind: 'background', state: 'working' }])).toBe(1)
+  })
+})
+
+describe('hasChannelArg', () => {
+  test('accepts a claude that got this plugin through --channels', () => {
+    for (const argv of [
+      ['claude', '--channels', 'plugin:discord-bot@ryuki-plugins', '--permission-mode', 'auto', '--continue'],
+      ['claude', '--resume', 'abc', '--channels', 'plugin:discord-bot@ryuki-plugins'],
+      ['claude', '--channels=plugin:discord-bot@ryuki-plugins'],
+      ['claude', '--channels', 'server:webhook', 'plugin:telegram@x', 'plugin:discord-bot@ryuki-plugins'],
+      ['claude', '--dangerously-load-development-channels', 'plugin:discord-bot@ryuki-plugins'],
+    ]) {
+      expect(hasChannelArg(argv)).toBe(true)
+    }
+  })
+
+  test('rejects a claude without it', () => {
+    for (const argv of [
+      ['claude', 'agents', '--json'],
+      ['claude', 'ls'],
+      ['claude', '--channels', 'plugin:discord@claude-plugins-official'],
+      ['claude', '--channels', 'plugin:discord-bot-fork@x'],
+      ['claude', '--channels', 'plugin:telegram@x', '--plugin-dir', 'plugin:discord-bot@x'],
+      ['claude', '-p', 'plugin:discord-bot@ryuki-plugins'],
+    ]) {
+      expect(hasChannelArg(argv)).toBe(false)
+    }
+  })
+
+  test('does not take text inside a prompt for the option', () => {
+    const text = 'claude --channels plugin:discord-bot@ryuki-plugins の使い方を説明して'
+    expect(hasChannelArg(['claude', '-p', text])).toBe(false)
+    expect(hasChannelArg(['claude', '--', '--channels', 'plugin:discord-bot@ryuki-plugins'])).toBe(false)
+  })
+})
+
+describe('isChannelSession', () => {
+  test('treats a claude it cannot look up as a channel session', () => {
+    expect(isChannelSession(null)).toBe(true)
+    expect(isChannelSession(2 ** 22 + 1)).toBe(true) // PID の上限より大きいので、いつも見つからない
   })
 })
 

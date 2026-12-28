@@ -34,8 +34,8 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ENV_FILE, initAccess, loadEnvFile } from './access'
 import { createMcpServer } from './mcp'
-import { findClaudePid } from './presence'
-import { RouterLink } from './router-link'
+import { findClaudePid, isChannelSession } from './presence'
+import { RouterLink, toolError } from './router-link'
 import { DEFAULT_CLIENT } from './router-protocol'
 import { switchSetting, restartSession, notifyRestartDone, type PostFn } from './session-control'
 
@@ -71,6 +71,9 @@ function onShutdown(close: () => Promise<void>): void {
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
 }
+
+const NOT_CHANNEL_SESSION =
+  'このセッションは --channels plugin:discord-bot を付けずに起動しているので、受け口（router）につないでいない'
 
 if (ROUTER_SOCK) await runClient(ROUTER_SOCK)
 else await runDirect()
@@ -127,6 +130,12 @@ async function runClient(sockPath: string): Promise<void> {
   }
   log(`受け口（router）の client として動く（${sockPath}、名前 ${name}）。gateway にはログインしない`)
 
+  // --channels の無い claude（チャンネルのセッションの Bash から呼んだ claude agents など）は、環境変数を受け継いでここに来る。
+  // つなぐと、同じ名前で動いているチャンネルのセッションが切り離されるので、router にはつながない
+  const claudePid = findClaudePid()
+  const joins = isChannelSession(claudePid)
+  if (!joins) log('この claude は --channels でこのプラグインを渡されていないので、受け口（router）につながない')
+
   // 切り替えの完了の知らせなどは、reply ツールと同じ道で router に投稿してもらう
   const post: PostFn = async (chatId, text) => {
     const r = await link.callTool('reply', { chat_id: chatId, text })
@@ -134,14 +143,15 @@ async function runClient(sockPath: string): Promise<void> {
   }
 
   const mcp = createMcpServer({
-    callTool: (toolName, args) => link.callTool(toolName, args),
+    callTool: async (toolName, args) =>
+      joins ? link.callTool(toolName, args) : toolError(toolName, NOT_CHANNEL_SESSION),
     onPermissionRequest: params => link.sendPermissionRequest(params),
   })
 
   const link: RouterLink = new RouterLink({
     sockPath,
     name,
-    claudePid: findClaudePid(),
+    claudePid,
     onChannel: params => {
       mcp.notifyChannel(params).catch(err => log(`failed to deliver to Claude: ${err}`))
     },
@@ -162,7 +172,7 @@ async function runClient(sockPath: string): Promise<void> {
   // initialized が来ないときに黙ったままにならないよう、10 秒たったらつなぐ
   let started = false
   const startLink = (): void => {
-    if (started) return
+    if (started || !joins) return
     started = true
     link.start()
   }

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { createConnection } from 'node:net'
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import type { ChannelParams, PermissionRequestParams, ToolArgs } from './mcp'
@@ -304,5 +306,53 @@ describe('RouterHub and RouterLink', () => {
     const result = await link.callTool('reply', { chat_id: 'c1', text: 'yo' })
     expect(result.isError).toBe(true)
     expect(result.content[0]!.text).toContain('reply failed')
+  })
+})
+
+describe('server.ts as a router client', () => {
+  /** claude という名前で起こした sh の子として server.ts を動かし、MCP でつなぐ。args は claude の引数の代わり */
+  async function startServer(dir: string, sockPath: string, args: string[]) {
+    const claude = join(dir, 'claude')
+    if (!existsSync(claude)) symlinkSync('/bin/sh', claude)
+    const transport = new StdioClientTransport({
+      command: claude,
+      // 後ろに exit を続けて、sh が server.ts に置き換わらず親として残るようにする
+      args: ['-c', `"${process.execPath}" "${join(import.meta.dir, 'server.ts')}"; exit $?`, 'claude', ...args],
+      env: { PATH: process.env.PATH ?? '', HOME: dir, DISCORD_STATE_DIR: dir, DISCORD_BOT_STATE_DIR: dir, DISCORD_ROUTER_SOCK: sockPath },
+      stderr: 'ignore',
+    })
+    const client = new Client({ name: 'test', version: '0' })
+    await client.connect(transport)
+    cleanups.push(() => client.close())
+    return client
+  }
+
+  test('does not take over the channel session when its claude was started without --channels', async () => {
+    const { dir, sockPath, calls } = await startHub()
+    const session = connect(sockPath)
+    await waitFor(() => session.link.isConnected())
+    const others = [['agents', '--json']]
+    // 引数の区切りが分かるのは /proc のある Linux だけ
+    if (existsSync('/proc/self/cmdline')) others.push(['-p', 'explain claude --channels plugin:discord-bot@test'])
+    for (const args of others) {
+      const other = await startServer(dir, sockPath, args)
+      const result = await other.callTool({ name: 'reply', arguments: { chat_id: 'c1', text: 'yo' } })
+      expect(result.isError).toBe(true)
+      expect(JSON.stringify(result.content)).toContain('--channels')
+    }
+    expect(calls).toHaveLength(0)
+    expect(session.link.isSuperseded()).toBe(false)
+    expect(session.link.isConnected()).toBe(true)
+  })
+
+  test('takes over from the previous session when its claude was started with --channels', async () => {
+    const { dir, sockPath, calls } = await startHub()
+    const previous = connect(sockPath)
+    await waitFor(() => previous.link.isConnected())
+    const restarted = await startServer(dir, sockPath, ['--channels', 'plugin:discord-bot@test'])
+    await waitFor(() => previous.link.isSuperseded(), 5000)
+    const result = await restarted.callTool({ name: 'reply', arguments: { chat_id: 'c1', text: 'yo' } })
+    expect(result.isError).toBeFalsy()
+    expect(calls).toEqual([{ name: 'reply', args: { chat_id: 'c1', text: 'yo' } }])
   })
 })

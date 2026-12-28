@@ -61,6 +61,44 @@ export function findClaudePid(): number | null {
   return null
 }
 
+/**
+ * claude の起動の引数に、このプラグインを channel にする指定（--channels か --dangerously-load-development-channels。
+ * どちらも複数の値を取れる）があるか。1 つの引数の中に書かれた文（プロンプトなど）は指定とみなさない
+ */
+export function hasChannelArg(argv: string[]): boolean {
+  let inChannels = false
+  for (const arg of argv) {
+    if (arg === '--') return false
+    const flag = /^--(?:channels|dangerously-load-development-channels)(?:=(.*))?$/s.exec(arg)
+    if (flag) inChannels = true
+    else if (!/^(?:plugin|server):\S+$/.test(arg)) inChannels = false
+    if (inChannels && /^plugin:discord-bot(?:@\S*)?$/.test(flag ? (flag[1] ?? '') : arg)) return true
+  }
+  return false
+}
+
+/**
+ * プロセスの引数。調べられなければ null。Linux では区切りの残っている /proc を読む。
+ * 無い環境（macOS）では ps の出力を空白で切るので、空白を含む引数の区切りは分からない
+ */
+function processArgv(pid: number): string[] | null {
+  try {
+    const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(0, -1)
+    if (argv.length > 0) return argv
+  } catch {}
+  const line = Bun.spawnSync(['ps', '-ww', '-o', 'args=', '-p', String(pid)]).stdout.toString().trim()
+  return line ? line.split(/\s+/) : null
+}
+
+/**
+ * この channel サーバーを起こした claude が、このプラグインを channel にしたセッションか。
+ * claude や引数を調べられないときは true（調べ方の都合で、本物の channel のセッションを外さないため）
+ */
+export function isChannelSession(claudePid: number | null): boolean {
+  const argv = claudePid === null ? null : processArgv(claudePid)
+  return argv === null || hasChannelArg(argv)
+}
+
 function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)

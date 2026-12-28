@@ -281,6 +281,7 @@ channel サーバーは、環境変数 `DISCORD_ROUTER_SOCK`（ソケットの�
 ### 振り分けと預かり
 
 - client は最初に名前（`DISCORD_ROUTER_CLIENT`、既定 `default`）を名乗ります。同じ名前の client が新しくつないだら、router は古い方に `superseded` を送って切ります。`/restart` で新旧のセッションが重なったときや、うっかり 2 本立てたときに返事が二重にならないようにするためで、切られた側はつなぎ直しません
+- `--channels`（または `--dangerously-load-development-channels`）でこのプラグインを渡されていない claude の channel サーバーは、`DISCORD_ROUTER_SOCK` があっても router につなぎません。チャンネルのセッションの Bash から `claude agents` などを動かすと、環境変数を受け継いだ channel サーバーが起き、同じ名前で入れ替わってしまうためです。見分けには親の claude の起動の引数を使い、調べられないときはつなぎます。macOS では引数の区切りが分からないので、プロンプトの文に `--channels plugin:discord-bot` と書いてあると、付けて起動したものとみなします。つながないときは、ツールの呼び出しに理由を書いたエラーを返します
 - 行き先は、スレッドとセッションの対応表 `~/.claude/discord-bot/threads.json`（`{"threads": {"<スレッドの ID>": {"client": "<名前>"}}}`）で決めます。表に無いもの、表の client がつながっていないものは `default` に渡します。今の段階では表は空（ファイルが無くてよい）で、すべて `default` に渡ります
 - `default` がつながっていないあいだに届いたメッセージ・スラッシュコマンド・文字起こしは、100 件まで預かり、つながったら順に渡します。超えたら古いものから捨てます。預かりはメモリだけなので、router を止めると消えます
 - client は、Claude Code との初期化（MCP の `initialized`）が済んでから router につなぎます。済む前に預かりを渡すと取りこぼされるおそれがあるためです

@@ -15,7 +15,7 @@ channel サーバーの元になった公式プラグインは `discord@claude-p
 
 ## テストと型の検査
 
-channel サーバーのテストは Bun の組み込みのテストランナーで動かします。Discord にはつながず、Embed の上限の検査、embed-command の出力の読み取り、コマンドの実行（`sh` を使う）と時間切れ、presence の作業中のセッションの数え方と表示、受け口（router）の振り分け・預かり・ソケットの約束事を確かめます。router のテストは、gateway の代わりにツールの呼び出しを覚えるだけの偽物を渡し、一時フォルダの Unix ソケットで本物の client（`router-link.ts`）とつなぎます。
+channel サーバーのテストは Bun の組み込みのテストランナーで動かします。Discord にはつながず、Embed の上限の検査、embed-command の出力の読み取り、コマンドの実行（`sh` を使う）と時間切れ、presence の作業中のセッションの数え方と表示、受け口（router）の振り分け・預かり・ソケットの約束事を確かめます。router のテストは、gateway の代わりにツールの呼び出しを覚えるだけの偽物を渡し、一時フォルダの Unix ソケットで本物の client（`router-link.ts`）とつなぎます。`--channels` の有無で router につなぐかを分けるところは、`claude` という名前で起こした `sh` の子として `server.ts` を動かして確かめます。
 
 ```sh
 cd channel && bun test
